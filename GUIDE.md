@@ -36,3 +36,12 @@ Open the app and log in once on each phone or computer while you have internet. 
 - **Do not lock the app while offline** unless you must. Logging in needs internet.
 - **Do not clear the browser's data** while changes are waiting. They exist only on that device until they are sent.
 - Adding people, changing PINs and changing the shop link need internet, so that PINs are never kept on a device.
+
+## The Android app
+
+Install SupaDuka.apk on each Android phone or tablet. Open the file, allow installing from that app if Android asks, then tap Install. The first time, have internet on, paste the shop link (Settings, Copy link) or type the shop code, and log in.
+
+- It is the same shop as the website, so phones and computers share one database.
+- PDF receipts are saved in Downloads, in a folder named Supa Duka. Share the PDF opens WhatsApp and other apps.
+- Improvements to the shop arrive by themselves when the phone is online. A new APK is needed only if the Android part changes; install it over the old one.
+- Before removing the app or clearing its data, check that nothing is waiting to be sent.

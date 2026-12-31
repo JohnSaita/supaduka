@@ -17,7 +17,7 @@ jobs:
           sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends aapt zipalign apksigner postgresql
           mkdir -p /tmp/out && cd /tmp && npm i --silent playwright@1.56 && echo testpass > pw
           keytool -genkeypair -keystore k -storepass testpass -alias a -keyalg RSA -keysize 2048 -validity 999 -dname CN=test
-          cd "$GITHUB_WORKSPACE" && bash android/build.sh /tmp/k /tmp/pw /tmp/test.apk test
+          cd "$GITHUB_WORKSPACE" && bash android/build.sh /tmp/k /tmp/pw /tmp/test.apk test && bash android/build.sh /tmp/k /tmp/pw /tmp/live.apk
           sudo PGPORT=5498 bash tests/run_db.sh keep
       - uses: reactivecircus/android-emulator-runner@v2
         with:
@@ -26,7 +26,10 @@ jobs:
           arch: x86_64
           profile: pixel_6
           disable-animations: true
-          script: adb install /tmp/test.apk && NODE_PATH=/tmp/node_modules PGPORT=5498 node tests/android_e2e.js "$(psql -h /tmp -p 5498 -U postgres -qAtc 'select shop_code from pos.settings')" /tmp/out 2>&1 | tee /tmp/out/result.txt
+          script: |
+            adb install /tmp/test.apk
+            NODE_PATH=/tmp/node_modules PGPORT=5498 node tests/android_e2e.js "$(psql -h /tmp -p 5498 -U postgres -qAtc 'select shop_code from pos.settings')" /tmp/out 2>&1 | tee /tmp/out/result.txt
+            adb uninstall com.supaduka.app && adb install /tmp/live.apk && adb shell am start -W -n com.supaduka.app/.MainActivity && sleep 12 && adb exec-out screencap -p > /tmp/out/8-live.png
       - if: always()
         run: |
           cd /tmp/out && git init -q && git add -A && git -c user.name=check -c user.email=check@localhost commit -qm "Results of ${GITHUB_SHA::8}"
