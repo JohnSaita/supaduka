@@ -4,7 +4,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent / 'web'
 def sql(fn, args):
     q = lambda v: 'null' if v is None else '$qq$' + (json.dumps(v) if isinstance(v, (dict, list)) else str(v)) + '$qq$'
     s = f"set role anon; select to_json(x) from public.{fn}({', '.join(k + ' => ' + q(v) for k, v in args.items())}) x"
-    return subprocess.run(['psql', '-h', '/tmp', '-p', '5498', '-U', 'postgres', '-qAt', '-v', 'ON_ERROR_STOP=1'], input=s, capture_output=True, text=True)
+    return subprocess.run(['psql', '-h', '/tmp', '-U', 'postgres', '-qAt', '-v', 'ON_ERROR_STOP=1'], input=s, capture_output=True, text=True)
 class H(http.server.BaseHTTPRequestHandler):
     def out(self, code, b, t='application/json'):
         self.send_response(code); self.send_header('Content-Type', t); self.send_header('Content-Length', str(len(b))); self.end_headers(); self.wfile.write(b)

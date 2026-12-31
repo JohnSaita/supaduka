@@ -1,7 +1,7 @@
 // Run: bash tests/run_db.sh keep; python3 tests/server.py 8123 &; node tests/e2e.js <shop code> <picture folder>
 const { chromium } = require('playwright'), { execFileSync } = require('child_process');
-const [code, out] = process.argv.slice(2), U = 'http://127.0.0.1:8123/';
-const sql = (q) => execFileSync('psql', ['-h', '/tmp', '-p', '5498', '-U', 'postgres', '-qAtc', q]).toString().trim();
+const [code, out] = process.argv.slice(2), U = `http://127.0.0.1:${process.env.WEB || 8123}/`;
+const sql = (q) => execFileSync('psql', ['-h', '/tmp', '-U', 'postgres', '-qAtc', q]).toString().trim();
 let bad = 0; const ok = (n, c, x = '') => { console.log((c ? 'ok   ' : 'FAIL ') + n + (c ? '' : ' :: ' + x)); if (!c) bad++; };
 (async () => {
   const b = await chromium.launch(), errs = [];
@@ -40,11 +40,11 @@ let bad = 0; const ok = (n, c, x = '') => { console.log((c ? 'ok   ' : 'FAIL ') 
   ok('stock goes down', sql("select sum(stock) from pos.variants") === '12'); ok('discount saved', sql('select discount from pos.sales order by id limit 1') === '40');
   // small sale no discount, and connection lost while saving
   await B(m, 'Start a new sale').click(); await addItem(m, 'Sweater', '34', 1); await B(m, 'Add to sale').click(); await m.locator('.cartbar').click(); await wait(m, 'too small for a discount'); await m.locator('.chip', { hasText: 'M-Pesa' }).first().click(); ok('M-Pesa code needed', await B(m, 'Type the M-Pesa code').isDisabled()); await m.getByLabel('M-Pesa code').fill('tlv4ab12cd');
-  await m.route('**/pos_sell', async (r) => { await r.fetch(); await r.abort(); }); await B(m, 'Complete sale').click(); await wait(m, 'not confirmed'); await shot(m, 'm-offline'); await m.unroute('**/pos_sell'); await B(m, 'Complete sale').click(); await wait(m, 'Paid in full'); ok('resend is not a second sale', sql('select count(*) from pos.sales') === '2');
+  await m.route('**/pos_sync', async (r) => { await r.fetch(); await r.abort(); }); await B(m, 'Complete sale').click(); await wait(m, 'Saved on this device'); await shot(m, 'm-offline'); await m.unroute('**/pos_sync'); await B(m, 'to send').click(); await B(m, 'Try now').click(); await wait(m, 'Nothing is waiting'); ok('a lost answer is not a second sale', sql('select count(*) from pos.sales') === '2'); await m.goto(U + '#receipt-2'); await wait(m, 'Paid in full');
   // installment on the computer, finish on the phone
   await B(d, 'Sell').click(); await B(d, 'Senior School', true).click(); await addItem(d, 'Sweater', '32', 3); await B(d, 'Add to sale').click(); await shot(d, 'd-sell'); await d.locator('.b').getByRole('button', { name: 'Go to payment' }).click(); await d.locator('.chip', { hasText: 'Installment' }).click(); await d.getByLabel('Name').fill('Peter K'); await d.getByLabel('Phone for WhatsApp').fill('0798765432'); await d.getByLabel('Paying now').fill('2000'); await d.locator('.chip', { hasText: 'Cash' }).last().click(); await d.locator('.chip', { hasText: '100' }).click(); await shot(d, 'd-pay'); await wait(d, 'KES 2,400'); await B(d, 'Complete sale').click(); await wait(d, 'Keep these items'); await shot(d, 'd-receipt-held');
   ok('goods held, not taken', sql("select sum(stock)||'/'||sum(held) from pos.variants") === '11/3');
-  await B(d, 'Reports').click(); await wait(d, 'Total sold'); await shot(d, 'd-reports'); ok('report totals', /KES 8,860/.test(await txt(d)), await txt(d)); ok('owed', /KES 2,400/.test(await txt(d)));
+  await B(d, 'Reports').click(); await wait(d, 'KES 8,860'); await shot(d, 'd-reports'); ok('report totals', /KES 8,860/.test(await txt(d)), await txt(d)); ok('owed', /KES 2,400/.test(await txt(d)));
   await B(m, 'Customers').click(); await wait(m, 'Peter K'); await shot(m, 'm-customers'); await B(m, 'Peter K').click(); await wait(m, 'Items held'); await B(m, 'Record a payment').click(); await m.getByLabel('Amount').fill('2400'); await m.locator('.chip', { hasText: 'Cash' }).click(); await wait(m, 'finishes the balance'); await shot(m, 'm-customer'); await B(m, 'Save payment').click(); await wait(m, 'Give the customer their items');
   ok('goods released when paid', sql("select sum(stock)||'/'||sum(held) from pos.variants") === '8/0');
   // receipt outputs

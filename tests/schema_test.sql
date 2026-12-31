@@ -87,6 +87,29 @@ select pg_temp.fails($$select pg_temp.sell('cash',gen_random_uuid()::text,1,0,fa
 select pos_save_item(pg_temp.g('adm'), pg_temp.g('item')::bigint, null, 'Sweater', 'sweater', jsonb_build_array(jsonb_build_object('id', pg_temp.g('v1')::bigint, 'label', '32', 'price', 1350), jsonb_build_object('label', '44', 'price', 1500)), true);
 select pg_temp.is(pg_temp.st('v1'), '12/0', 'stock kept');
 select pg_temp.fails(format('select pos_sell(%L, gen_random_uuid(), %L, 0, false, null, ''Cash'', null, null, null)', pg_temp.g('cash'), format('[{"v":%s,"q":1}]', pg_temp.g('v2'))), 'no longer sold');
+-- changes made offline: recorded once, at the time and price they happened, odd ones flagged
+create function pg_temp.sy(tok text, key text, fn text, a jsonb, at timestamptz) returns jsonb language sql as $$ select pos_sync(pg_temp.g(tok), key::uuid, fn, a, at) $$;
+create function pg_temp.sl(q int, p int, d int, code text) returns jsonb language sql as $$ select jsonb_build_object('p_lines', jsonb_build_array(jsonb_build_object('v', pg_temp.g('v1')::bigint, 'q', q, 'p', p)), 'p_discount', d, 'p_installment', false, 'p_method', case when code is null then 'Cash' else 'M-Pesa' end, 'p_code', code) $$;
+select pg_temp.fails($$select pg_temp.sy('cash','00000000-0000-0000-0000-0000000000a0','pos_sell',pg_temp.sl(13,1350,0,null),null)$$, 'Only 12 left');
+select pg_temp.is(pg_temp.sy('cash','00000000-0000-0000-0000-0000000000a1','pos_sell',pg_temp.sl(2,1,0,null),null)->>'due', '2700', 'online price comes from the shop');
+select pg_temp.is(pg_temp.sy('cash','00000000-0000-0000-0000-0000000000a2','pos_sell',pg_temp.sl(11,1300,0,'OFF1CODE99'),now())->>'ref', 'T-000000', 'offline ref');
+select pg_temp.sy('cash','00000000-0000-0000-0000-0000000000a2','pos_sell',pg_temp.sl(11,1300,0,'OFF1CODE99'),now());
+select pg_temp.is(pg_temp.st('v1'), '-1/0', 'offline oversell once');
+select pg_temp.is(pg_temp.sy('cash','00000000-0000-0000-0000-0000000000a3','pos_sell',pg_temp.sl(1,1350,300,'OFF1CODE99'),now())->>'due', '1050', 'used code and high discount kept');
+select pg_temp.is((select count(*)::int from jsonb_array_elements(pos_log(pg_temp.g('adm'))) l where l->>'what' like 'CHECK sale%'), 3, 'three flags');
+select pg_temp.fails($$select pg_temp.sy('cash',gen_random_uuid()::text,'pos_cancel','{"p_sale":1,"p_reason":"x"}',now())$$, 'admin');
+select pg_temp.fails($$select pg_temp.sy('cash',gen_random_uuid()::text,'pos_new_code','{}',now())$$, 'Unknown');
+select pg_temp.sy('adm','00000000-0000-0000-0000-0000000000a4','pos_correct_stock',jsonb_build_object('p_variant',pg_temp.g('v1')::bigint,'p_was',5,'p_count',9,'p_reason','count'),now());
+select pg_temp.is(pg_temp.st('v1'), '2/0', 'offline count applies the difference');
+insert into t select 'newg', pg_temp.sy('adm','00000000-0000-0000-0000-0000000000a5','pos_save_group','{"p_name":"Offline School","p_c1":"#111111","p_c2":"#222222","p_active":true}',now())::text;
+select pg_temp.is(pg_temp.sy('adm','00000000-0000-0000-0000-0000000000a5','pos_save_group','{"p_name":"Offline School","p_c1":"#111111","p_c2":"#222222","p_active":true}',now())::text, pg_temp.g('newg'), 'same school back');
+select pg_temp.is(jsonb_array_length(pg_temp.sy('adm','00000000-0000-0000-0000-0000000000a6','pos_save_item',jsonb_build_object('p_level',(pg_temp.g('newg')::jsonb->>'level')::bigint,'p_name','Tie','p_kind','tie','p_sizes','[{"label":"A","price":10},{"label":"B","price":20}]'::jsonb,'p_active',true),now())->'sizes'), 2, 'new size ids');
+-- an ended login may send offline work for a week, but not work online
+reset role; update pos.sessions set created_at = now() - interval '3 days', expires_at = now() - interval '2 days' where staff_id = pg_temp.g('mid')::bigint;
+set role anon;
+select pg_temp.fails($$select pg_temp.sy('cash',gen_random_uuid()::text,'pos_sell',pg_temp.sl(1,1350,0,null),null)$$, 'LOGIN');
+select pg_temp.is((pg_temp.sy('cash','00000000-0000-0000-0000-0000000000a7','pos_sell',pg_temp.sl(1,1350,0,null),now() - interval '60 hours')->>'at')::date, (now() - interval '60 hours')::date, 'kept its own time');
+reset role; update pos.sessions set expires_at = now() + interval '1 hour' where staff_id = pg_temp.g('mid')::bigint; set role anon;
 -- wrong PINs lock the login; switching off ends the session
 select pos_login(pg_temp.g('code'), pg_temp.g('mid')::bigint, '0000') from generate_series(1,5);
 select pg_temp.is(pos_login(pg_temp.g('code'), pg_temp.g('mid')::bigint, '7391')->>'error' like 'Too many%', true, 'locked');
