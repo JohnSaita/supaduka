@@ -63,7 +63,7 @@ input[type=color]{width:64px;height:46px;padding:4px;border:1px solid #b9abb0;bo
  .cartbar{display:flex;position:fixed;left:12px;right:12px;bottom:calc(70px + env(safe-area-inset-bottom,0px));z-index:6;justify-content:space-between;min-height:58px;font-size:17px}
  .grid{grid-template-columns:repeat(2,minmax(0,1fr))}.groups .chip{flex:1 1 auto;padding:0 11px;font-size:14px}
  .over{align-items:flex-end;padding:0}.sheet{max-width:none;border-radius:18px 18px 0 0}
- .login{flex-direction:column}.login .art{flex:none;padding:22px 20px}.login h1{font-size:28px}.login .art p{display:none}.rail{display:none}.login .in{align-items:flex-start}
+ .login{flex-direction:column}.login .art{flex:none;padding:22px 20px}.login .art{text-align:center}.login h1{font-size:clamp(20px,7.4vw,32px);white-space:nowrap}.login h1 br{display:none}.login .art p{display:none}.rail{display:none}.login .in{align-items:flex-start}
  .kpi div:first-child{flex:1 1 100%}.bars{gap:5px}.bars>div{font-size:12px}
 }
 @media(max-height:760px) and (min-width:861px){.pad button{min-height:48px}.login .art{padding:32px 48px}.rail svg{max-width:110px}}

@@ -17,7 +17,12 @@ let bad = 0; const ok = (n, c, x = '') => { console.log((c ? 'ok   ' : 'FAIL ') 
   await B(d, 'Sweater').first().click(); await d.locator('#zp0').fill('1500'); await B(d, 'Same price for all').click(); await shot(d, 'd-products'); await B(d, 'Save', true).click(); await wait(d, 'KES 1,500');
   ok('price saved to every size', sql("select count(*) from pos.variants v join pos.items i on i.id=v.item_id where v.price=1500") === '6');
   await B(d, 'Add an item').click(); await d.getByLabel('Item name').fill('Blazer'); await d.locator('#kind').selectOption('sweater'); await d.locator('#zl0').fill('34'); await d.locator('#zp0').fill('2,800'); await B(d, 'Add a size').click(); ok('next size suggested', await d.locator('#zl1').inputValue() === '36'); await B(d, 'Save', true).click(); await wait(d, 'KES 2,800'); 
-  await B(d, 'Edit', true).click(); await wait(d, 'Levels'); await shot(d, 'd-group'); await B(d, 'Close').click();
+  await B(d, 'Edit', true).click(); await wait(d, 'School sections'); await B(d, 'Primary and Junior').click(); await wait(d, 'will move to Primary'); await shot(d, 'd-group'); await B(d, 'Close').click();
+  const secs = (n) => sql(`select string_agg(l.name, ',' order by l.sort, l.id) from pos.levels l join pos.groups g on g.id = l.group_id where g.name = '${n}' and l.active`);
+  await B(d, 'Add a school or group').click(); await d.getByLabel('Full name').fill('Hill School'); await d.getByLabel('Short name').fill('Hill'); await B(d, 'Primary and Junior').click(); await d.locator('.sheet').getByRole('button', { name: 'Save', exact: true }).click(); await d.locator('.sheet').waitFor({ state: 'detached' }); await wait(d, 'Hill School'); ok('new school has both sections', secs('Hill School') === 'Primary,Junior', secs('Hill School')); await B(d, 'Junior', true).click(); await shot(d, 'd-newschool');
+  await B(d, 'Add a school or group').click(); await d.getByLabel('Full name').fill('Plain School'); await d.locator('.sheet').getByRole('button', { name: 'Save', exact: true }).click(); await d.locator('.sheet').waitFor({ state: 'detached' }); ok('plain school has one list', secs('Plain School') === 'All', secs('Plain School'));
+  await B(d, 'Edit', true).click(); await B(d, 'Primary and Junior').click(); await d.locator('.sheet').getByRole('button', { name: 'Save', exact: true }).click(); await d.locator('.sheet').waitFor({ state: 'detached' }); ok('existing school can be split', secs('Plain School') === 'Primary,Junior', secs('Plain School'));
+  await B(d, 'Kisiriri Senior School').click();
   sql("update pos.variants set price = case when label ~ '^[0-9]' then 650 else 250 end where price = 0");
   // cashier
   await B(d, 'Settings').click(); await B(d, 'Add a person').click(); await d.getByLabel('Name', { exact: true }).fill('Akinyi'); await d.getByLabel('4-digit PIN').fill('7391'); await B(d, 'Save', true).click(); await wait(d, 'Akinyi'); await d.waitForTimeout(300); await shot(d, 'd-settings');
@@ -26,7 +31,7 @@ let bad = 0; const ok = (n, c, x = '') => { console.log((c ? 'ok   ' : 'FAIL ') 
   await B(d, 'Stock').click(); await B(d, 'Senior School', true).click(); await B(d, 'Add stock').first().click(); await d.locator('.adds input').nth(0).fill('10'); await d.locator('.adds input').nth(1).fill('4'); await B(d, 'Add 14 pieces').click(); await wait(d, 'Stock updated'); await shot(d, 'd-stock');
   ok('stock added', sql("select sum(stock) from pos.variants") === '14');
   // phone: cashier sale with discount cap
-  await m.goto(U + '#shop-' + code); await wait(m, 'Who is selling'); await shot(m, 'm-login'); await B(m, 'Akinyi').click(); await pin(m, '0000'); await wait(m, 'PIN'); await m.waitForTimeout(400); ok('wrong PIN refused', !(await txt(m)).includes('Senior School')); await shot(m, 'm-badpin'); await pin(m, '7391'); await wait(m, 'Senior School'); await shot(m, 'm-sell');
+  await m.goto(U + '#shop-' + code); await wait(m, 'Who is selling'); await shot(m, 'm-login'); await m.setViewportSize({ width: 320, height: 640 }); await shot(m, 'm-login320'); await m.setViewportSize({ width: 390, height: 800 }); await B(m, 'Akinyi').click(); await pin(m, '0000'); await wait(m, 'PIN'); await m.waitForTimeout(400); ok('wrong PIN refused', !(await txt(m)).includes('Senior School')); await shot(m, 'm-badpin'); await pin(m, '7391'); await wait(m, 'Senior School'); await shot(m, 'm-sell');
   ok('cashier has no admin pages', !/Reports|Admin/.test(await m.locator('.tabs').innerText()));
   const addItem = async (p, name, size, q) => { await p.locator('.tile', { hasText: name }).first().click(); await p.locator('.sizes button', { hasText: size }).first().click(); for (let i = 1; i < q; i++) await p.locator('.sheet').getByRole('button', { name: 'One more' }).click(); };
   await addItem(m, 'Sweater', '32', 2); await shot(m, 'm-sheet'); await B(m, 'Add to sale').click(); await m.locator('.cartbar').click(); await wait(m, 'Up to KES 50'); 
@@ -50,7 +55,7 @@ let bad = 0; const ok = (n, c, x = '') => { console.log((c ? 'ok   ' : 'FAIL ') 
   await d.goto(U + '#log'); await d.waitForTimeout(700); await shot(d, 'd-log'); await d.goto(U + '#customers-1'); await d.waitForTimeout(700); await shot(d, 'd-customers');
   // admin on the phone
   await B(m, 'Lock').click(); await B(m, 'Owner').click(); await pin(m, '2580'); await wait(m, 'Senior School'); for (const v of ['reports', 'products', 'settings', 'stock']) { await m.goto(U + '#' + v); await m.waitForTimeout(700); await shot(m, 'm-' + v); }
-  await m.goto(U + '#products'); await B(m, 'Sweater').first().click(); await shot(m, 'm-item');
+  await m.goto(U + '#products'); await B(m, 'Sweater').first().click(); await shot(m, 'm-item'); await m.goto(U + '#sell'); await m.goto(U + '#products'); await B(m, 'Add a school or group').click(); await B(m, 'Primary and Junior').click(); await shot(m, 'm-group');
   // people switched off lose access
   sql("update pos.staff set active=false where name='Akinyi'");
   ok('no page errors', !errs.length, errs.join('; ')); await b.close(); console.log(bad ? bad + ' FAILED' : 'ALL SCREEN CHECKS PASSED'); process.exit(bad ? 1 : 0);

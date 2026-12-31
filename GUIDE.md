@@ -7,6 +7,9 @@
 4. Settings: add the shop phone and M-Pesa till for receipts, then add each cashier with their own PIN.
 5. Settings, "Add another phone or computer": open that link once on every device.
 
+**Adding a school**
+Products, Add a school or group. Choose "Primary and Junior" if the school has both; each section then has its own items and prices. For a school already in the list, tap Edit and choose it there: its current items move to Primary.
+
 **Selling**
 Tap the item, choose the size, Add to sale, Go to payment. Choose Cash, M-Pesa (type the code) or Installment, then Complete sale. Send the receipt on WhatsApp or save it as a PDF.
 
