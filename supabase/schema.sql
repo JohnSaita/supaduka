@@ -1,4 +1,4 @@
--- Super Duka Enterprise POS: database
+-- Supa Duka Enterprise POS: database
 -- Paste this whole file into the Supabase SQL Editor and press Run. It is safe to run again.
 -- Every table lives in the closed schema "pos". The app reaches it only through the public.pos_* functions,
 -- and each of those checks the person's login first.
@@ -10,7 +10,7 @@ revoke all on schema pos from public;
 -- ---------- tables ----------
 create table if not exists pos.settings (
   id int primary key default 1 check (id = 1),
-  shop_name text not null default 'Super Duka Enterprise',
+  shop_name text not null default 'Supa Duka Enterprise',
   shop_phone text not null default '',
   till text not null default '',
   shop_code text not null default upper(substr(encode(extensions.gen_random_bytes(8), 'hex'), 1, 12)),

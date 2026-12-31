@@ -1,4 +1,4 @@
-# Super Duka POS: short guide
+# Supa Duka: short guide
 
 **First day (admin)**
 1. Open the shop link, type your name and choose a 4-digit PIN. You are now the admin.
