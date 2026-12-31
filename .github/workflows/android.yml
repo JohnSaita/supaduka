@@ -1,0 +1,33 @@
+# Builds a test copy of the Android app and runs it on an emulator. Pictures and results go to the branch android-check-results.
+name: Check the Android app
+on:
+  push:
+    branches: [android-check]
+permissions:
+  contents: write
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+          sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends aapt zipalign apksigner postgresql
+          mkdir -p /tmp/out && cd /tmp && npm i --silent playwright@1.56 && echo testpass > pw
+          keytool -genkeypair -keystore k -storepass testpass -alias a -keyalg RSA -keysize 2048 -validity 999 -dname CN=test
+          cd "$GITHUB_WORKSPACE" && bash android/build.sh /tmp/k /tmp/pw /tmp/test.apk test
+          sudo PGPORT=5498 bash tests/run_db.sh keep
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          disable-animations: true
+          script: adb install /tmp/test.apk && NODE_PATH=/tmp/node_modules PGPORT=5498 node tests/android_e2e.js "$(psql -h /tmp -p 5498 -U postgres -qAtc 'select shop_code from pos.settings')" /tmp/out 2>&1 | tee /tmp/out/result.txt
+      - if: always()
+        run: |
+          cd /tmp/out && git init -q && git add -A && git -c user.name=check -c user.email=check@localhost commit -qm "Results of ${GITHUB_SHA::8}"
+          git push -qf "https://x-access-token:${{ github.token }}@github.com/$GITHUB_REPOSITORY" HEAD:android-check-results

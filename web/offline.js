@@ -11,7 +11,9 @@ const keepBase = () => { if (base) idb('readwrite', (s) => s.put(base, 'base')).
 const dropBase = () => { base = null; ver++; idb('readwrite', (s) => s.delete('base')).catch(() => {}); };
 const loadBase = async () => { try { const b = await idb('readonly', (s) => s.get('base')); return b && b.token === S.token ? b : null; } catch { return null; } };
 const queue = () => store.get('queue') || [];
-const saveQueue = (q) => { try { localStorage.setItem('duka.queue', JSON.stringify(q)); } catch { throw new Error('This device has no space left, so the change was not saved. Free some space and try again.'); } };
+// The Android app writes the queue to a file at once (a phone may shut the app before the browser part has written it).
+const phone = window.DukaApp; try { const q = phone && phone.load(); if (q) localStorage.setItem('duka.queue', q); } catch { /* keep what localStorage has */ }
+const saveQueue = (q) => { try { if (phone && !phone.keep(JSON.stringify(q))) throw 0; localStorage.setItem('duka.queue', JSON.stringify(q)); } catch { throw new Error('This device has no space left, so the change was not saved. Free some space and try again.'); } };
 const waiting = () => queue().filter((o) => !o.bad), refused = () => queue().filter((o) => o.bad);
 
 // Things made offline get a temporary negative number until the database gives the real one.

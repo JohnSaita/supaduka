@@ -277,7 +277,8 @@ function render() {
 
 // ---------- receipts ----------
 let pdfReady; const loadPdf = () => pdfReady ||= new Promise((ok, no) => { const s = document.createElement('script'); s.src = 'jspdf.min.js'; s.onload = ok; s.onerror = () => { pdfReady = null; no(new Error('Could not load the PDF maker. Try again.')); }; document.head.append(s); });
-const canShare = () => { try { return !!navigator.canShare?.({ files: [new File(['x'], 'a.pdf', { type: 'application/pdf' })] }); } catch { return false; } };
+const pdf64 = () => makePdf(S.receipt).output('datauristring').split(',').pop();
+const canShare = () => { try { return !!phone || !!navigator.canShare?.({ files: [new File(['x'], 'a.pdf', { type: 'application/pdf' })] }); } catch { return false; } };
 function makePdf(s) {
   const x = S.data.settings, W = 90, L = 7, R = W - 7, draw = (d) => {
     let y = 13; const line = (a, b, o = {}) => { d.setFont('helvetica', o.b ? 'bold' : 'normal'); d.setFontSize(o.s || 9.5); d.setTextColor(o.g ? 100 : 25); const rows = d.splitTextToSize(String(a), b ? R - L - 24 : R - L); d.text(rows, L, y); if (b) d.text(String(b), R, y, { align: 'right' }); y += rows.length * (o.s || 9.5) * 0.42 + 0.8; }, mid = (t, o = {}) => { d.setFont('helvetica', o.b ? 'bold' : 'normal'); d.setFontSize(o.s || 9); d.setTextColor(o.g ? 100 : 25); const rows = d.splitTextToSize(String(t), R - L); d.text(rows, W / 2, y, { align: 'center' }); y += rows.length * (o.s || 9) * 0.42 + 1; }, rule = () => { d.setDrawColor(150); d.setLineDashPattern([1, 1], 0); d.line(L, y - 1.5, R, y - 1.5); y += 3; };
@@ -316,9 +317,9 @@ const A = {
     const tmp = { id: tmpId(), customer: tmpId() }, r = await change('pos_sell', { p_lines: c.lines.map((x) => ({ v: x.v, q: x.q, p: x.f.z.price })), p_discount: c.d, p_installment: c.inst, p_paid: c.inst ? c.paid : null, p_method: c.inst ? s.how : s.pay, p_code: c.needCode ? s.code : null, p_name: s.name, p_phone: s.phone }, tmp, s.key)
       .catch(async (e) => { if (S.token) await boot().catch(() => {}); throw e; });
     S.receipt = r.res || salesIn(S, tmp.id)[0]; S.sale = newSale(); saveSale(); S.cancel = null; go('receipt-' + S.receipt.id); }),
-  wa: () => { const s = S.receipt; window.open('https://wa.me/' + (s.phone || '') + '?text=' + encodeURIComponent(receiptText(s)), '_blank', 'noopener'); },
-  pdf: () => run(async () => { await loadPdf(); makePdf(S.receipt).save('Receipt ' + S.receipt.no + '.pdf'); }),
-  sharePdf: async () => { try { await loadPdf(); const f = new File([makePdf(S.receipt).output('blob')], 'Receipt ' + S.receipt.no + '.pdf', { type: 'application/pdf' }); await navigator.share({ files: [f], title: 'Receipt ' + S.receipt.no }); } catch (e) { if (e.name !== 'AbortError') toast('Could not open sharing. Use Save as PDF.'); } },
+  wa: () => { const s = S.receipt, u = 'https://wa.me/' + (s.phone || '') + '?text=' + encodeURIComponent(receiptText(s)); if (phone) phone.open(u); else window.open(u, '_blank', 'noopener'); },
+  pdf: () => run(async () => { await loadPdf(); if (phone) return phone.savePdf('Receipt ' + S.receipt.no + '.pdf', pdf64()); makePdf(S.receipt).save('Receipt ' + S.receipt.no + '.pdf'); }),
+  sharePdf: async () => { try { await loadPdf(); if (phone) return phone.sharePdf('Receipt ' + S.receipt.no + '.pdf', pdf64()); const f = new File([makePdf(S.receipt).output('blob')], 'Receipt ' + S.receipt.no + '.pdf', { type: 'application/pdf' }); await navigator.share({ files: [f], title: 'Receipt ' + S.receipt.no }); } catch (e) { if (e.name !== 'AbortError') toast('Could not open sharing. Use Save as PDF.'); } },
   askCancel: () => { S.cancel = ''; }, keepSale: () => { S.cancel = null; }, cancelSale: () => run(async () => { const id = S.receipt.id, r = await change('pos_cancel', { p_sale: id, p_reason: S.cancel }); S.receipt = r.res || salesIn(S, id)[0]; S.cancel = null; saved('Sale cancelled'); }),
   cust: (v) => { S.payF = { amt: '', how: 'M-Pesa', code: '', key: uid() }; go('customers-' + v); },
   openPay: (v) => { S.payF = { sale: Number(v), amt: '', how: 'M-Pesa', code: '', key: uid() }; },
