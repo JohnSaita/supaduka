@@ -1,0 +1,529 @@
+-- Super Duka Enterprise POS: database
+-- Paste this whole file into the Supabase SQL Editor and press Run. It is safe to run again.
+-- Every table lives in the closed schema "pos". The app reaches it only through the public.pos_* functions,
+-- and each of those checks the person's login first.
+
+create extension if not exists pgcrypto with schema extensions;
+create schema if not exists pos;
+revoke all on schema pos from public;
+
+-- ---------- tables ----------
+create table if not exists pos.settings (
+  id int primary key default 1 check (id = 1),
+  shop_name text not null default 'Super Duka Enterprise',
+  shop_phone text not null default '',
+  till text not null default '',
+  shop_code text not null default upper(substr(encode(extensions.gen_random_bytes(8), 'hex'), 1, 12)),
+  discount_pct numeric(5,2) not null default 2 check (discount_pct between 0 and 50),
+  discount_step int not null default 50 check (discount_step in (50, 100)),
+  low_stock int not null default 5 check (low_stock >= 0)
+);
+insert into pos.settings(id) values (1) on conflict do nothing;
+
+create table if not exists pos.staff (
+  id bigint generated always as identity primary key,
+  name text not null,
+  role text not null check (role in ('admin','cashier')),
+  pin_hash text not null,
+  active boolean not null default true,
+  fails int not null default 0,
+  locked_until timestamptz
+);
+create unique index if not exists staff_name_idx on pos.staff (lower(name));
+
+create table if not exists pos.sessions (
+  token_hash bytea primary key,
+  staff_id bigint not null references pos.staff(id) on delete cascade,
+  created_at timestamptz not null default now(),
+  expires_at timestamptz not null
+);
+
+create table if not exists pos.groups (
+  id bigint generated always as identity primary key,
+  name text not null, short text not null,
+  c1 text not null default '#4a4450' check (c1 ~ '^#[0-9a-fA-F]{6}$'),
+  c2 text not null default '#d9d2d6' check (c2 ~ '^#[0-9a-fA-F]{6}$'),
+  sort int not null default 0, active boolean not null default true
+);
+create table if not exists pos.levels (
+  id bigint generated always as identity primary key,
+  group_id bigint not null references pos.groups(id),
+  name text not null, sort int not null default 0, active boolean not null default true
+);
+create table if not exists pos.items (
+  id bigint generated always as identity primary key,
+  level_id bigint not null references pos.levels(id),
+  name text not null, kind text not null default 'other',
+  sort int not null default 0, active boolean not null default true
+);
+-- stock = pieces in the shop. held = pieces kept aside for installment customers. For sale = stock - held.
+create table if not exists pos.variants (
+  id bigint generated always as identity primary key,
+  item_id bigint not null references pos.items(id),
+  label text not null, price int not null check (price >= 0),
+  stock int not null default 0 check (stock >= 0),
+  held int not null default 0 check (held >= 0),
+  sort int not null default 0, active boolean not null default true,
+  check (held <= stock)
+);
+create index if not exists variants_item_idx on pos.variants(item_id);
+
+create table if not exists pos.customers (
+  id bigint generated always as identity primary key,
+  name text not null, phone text not null unique,
+  created_at timestamptz not null default now()
+);
+create table if not exists pos.sales (
+  id bigint generated always as identity primary key,
+  client_key uuid not null unique,
+  customer_id bigint references pos.customers(id),
+  customer_name text, customer_phone text,
+  staff_id bigint not null references pos.staff(id),
+  total int not null check (total > 0),
+  discount int not null default 0 check (discount >= 0),
+  due int not null check (due > 0),
+  installment boolean not null default false,
+  status text not null check (status in ('held','given','cancelled')),
+  created_at timestamptz not null default now(),
+  given_at timestamptz, given_by bigint references pos.staff(id),
+  cancelled_at timestamptz, cancelled_by bigint references pos.staff(id), cancel_reason text,
+  check (due = total - discount)
+);
+create index if not exists sales_time_idx on pos.sales(created_at);
+create index if not exists sales_customer_idx on pos.sales(customer_id);
+create table if not exists pos.sale_lines (
+  id bigint generated always as identity primary key,
+  sale_id bigint not null references pos.sales(id),
+  variant_id bigint not null references pos.variants(id),
+  group_id bigint not null references pos.groups(id),
+  item_name text not null, detail text not null,
+  qty int not null check (qty > 0), price int not null check (price >= 0)
+);
+create index if not exists sale_lines_sale_idx on pos.sale_lines(sale_id);
+create table if not exists pos.payments (
+  id bigint generated always as identity primary key,
+  client_key uuid not null unique,
+  sale_id bigint not null references pos.sales(id),
+  amount int not null check (amount > 0),
+  method text not null check (method in ('Cash','M-Pesa')),
+  code text,
+  staff_id bigint not null references pos.staff(id),
+  at timestamptz not null default now(),
+  cancelled boolean not null default false
+);
+create unique index if not exists payments_code_idx on pos.payments(code) where code is not null and not cancelled;
+create index if not exists payments_sale_idx on pos.payments(sale_id);
+create index if not exists payments_time_idx on pos.payments(at);
+create table if not exists pos.log (
+  id bigint generated always as identity primary key,
+  at timestamptz not null default now(),
+  who text not null, what text not null
+);
+
+alter table pos.settings enable row level security;
+alter table pos.staff enable row level security;
+alter table pos.sessions enable row level security;
+alter table pos.groups enable row level security;
+alter table pos.levels enable row level security;
+alter table pos.items enable row level security;
+alter table pos.variants enable row level security;
+alter table pos.customers enable row level security;
+alter table pos.sales enable row level security;
+alter table pos.sale_lines enable row level security;
+alter table pos.payments enable row level security;
+alter table pos.log enable row level security;
+
+-- ---------- helpers ----------
+create or replace function pos.me(p_token text, p_admin boolean default false) returns pos.staff
+language plpgsql stable set search_path = pos, extensions as $$
+declare s pos.staff;
+begin
+  select st.* into s from sessions x join staff st on st.id = x.staff_id
+   where x.token_hash = digest(coalesce(p_token, ''), 'sha256') and x.expires_at > now() and st.active;
+  if s.id is null then raise exception 'LOGIN: Please log in again.'; end if;
+  if p_admin and s.role <> 'admin' then raise exception 'Only an admin can do this.'; end if;
+  return s;
+end $$;
+
+create or replace function pos.norm_phone(p text) returns text language plpgsql immutable as $$
+declare d text := regexp_replace(coalesce(p, ''), '\D', '', 'g');
+begin
+  if d ~ '^0[17]\d{8}$' then return '254' || substr(d, 2);
+  elsif d ~ '^254[17]\d{8}$' then return d;
+  elsif d ~ '^[17]\d{8}$' then return '254' || d; end if;
+  return null;
+end $$;
+
+-- The most a cashier may take off a sale. If the percentage is worth less than KES 50, no discount.
+-- Otherwise it is rounded to the nearest 50 or 100 (admin's choice).
+create or replace function pos.discount_cap(p_total int) returns int language sql stable set search_path = pos as $$
+  select case when p_total * discount_pct / 100 < 50 then 0
+              else (round(p_total * discount_pct / 100 / discount_step) * discount_step)::int end
+  from settings where id = 1 $$;
+
+create or replace function pos.note(p_staff pos.staff, p_what text) returns void language sql set search_path = pos as $$
+  insert into log(who, what) values (p_staff.name, p_what) $$;
+
+create or replace function pos.check_pin(p_pin text) returns void language plpgsql immutable as $$
+begin
+  if coalesce(p_pin, '') !~ '^\d{4}$' then raise exception 'The PIN must be 4 digits.'; end if;
+  if p_pin ~ '^(\d)\1{3}$' or p_pin in ('1234','4321','0123','2345') then raise exception 'That PIN is too easy to guess. Choose another.'; end if;
+end $$;
+
+create or replace function pos.new_session(p_staff bigint) returns text language plpgsql set search_path = pos, extensions as $$
+declare t text := encode(gen_random_bytes(32), 'hex');
+begin
+  delete from sessions where expires_at < now();
+  insert into sessions(token_hash, staff_id, expires_at) values (digest(t, 'sha256'), p_staff, now() + interval '14 hours');
+  return t;
+end $$;
+
+create or replace function pos.take_payment(p_staff pos.staff, p_key uuid, p_sale bigint, p_amount int, p_method text, p_code text) returns void
+language plpgsql set search_path = pos as $$
+declare c text := nullif(upper(regexp_replace(coalesce(p_code, ''), '\s', '', 'g')), '');
+begin
+  if p_method = 'M-Pesa' then
+    if c is null or c !~ '^[A-Z0-9]{8,12}$' then raise exception 'Type the M-Pesa code from the message, for example UAB1CD2EF3.'; end if;
+    if exists (select 1 from payments where code = c and not cancelled) then raise exception 'M-Pesa code % was already used.', c; end if;
+  elsif p_method = 'Cash' then c := null;
+  else raise exception 'Choose Cash or M-Pesa.'; end if;
+  insert into payments(client_key, sale_id, amount, method, code, staff_id) values (p_key, p_sale, p_amount, p_method, c, p_staff.id);
+end $$;
+
+create or replace function pos.sale_json(p_id bigint) returns jsonb language sql stable set search_path = pos as $$
+  select jsonb_build_object('id', s.id, 'no', 'SD-' || lpad(s.id::text, 4, '0'), 'at', s.created_at, 'name', s.customer_name, 'phone', s.customer_phone,
+    'customer', s.customer_id, 'by', st.name, 'total', s.total, 'discount', s.discount, 'due', s.due, 'installment', s.installment, 'status', s.status, 'reason', s.cancel_reason,
+    'paid', coalesce((select sum(amount) from payments p where p.sale_id = s.id and not p.cancelled), 0),
+    'lines', (select jsonb_agg(jsonb_build_object('item', l.item_name, 'detail', l.detail, 'qty', l.qty, 'price', l.price) order by l.id) from sale_lines l where l.sale_id = s.id),
+    'payments', coalesce((select jsonb_agg(jsonb_build_object('at', p.at, 'amount', p.amount, 'method', p.method, 'code', p.code, 'cancelled', p.cancelled) order by p.id) from payments p where p.sale_id = s.id), '[]'))
+  from sales s join staff st on st.id = s.staff_id where s.id = p_id $$;
+
+-- ---------- logging in ----------
+create or replace function public.pos_start(p_code text) returns jsonb
+language plpgsql security definer set search_path = pos, extensions as $$
+begin
+  if not exists (select 1 from settings where shop_code = upper(trim(p_code))) then
+    perform pg_sleep(1); raise exception 'CODE: That shop code is not right.'; end if;
+  return jsonb_build_object('shop', (select shop_name from settings), 'setup', not exists (select 1 from staff),
+    'staff', coalesce((select jsonb_agg(jsonb_build_object('id', id, 'name', name, 'role', role) order by role, name) from staff where active), '[]'));
+end $$;
+
+create or replace function public.pos_setup(p_code text, p_name text, p_pin text) returns text
+language plpgsql security definer set search_path = pos, extensions as $$
+declare i bigint;
+begin
+  perform public.pos_start(p_code);
+  lock table staff in exclusive mode;
+  if exists (select 1 from staff) then raise exception 'The shop already has an admin.'; end if;
+  if trim(coalesce(p_name, '')) = '' then raise exception 'Type your name.'; end if;
+  perform check_pin(p_pin);
+  insert into staff(name, role, pin_hash) values (trim(p_name), 'admin', crypt(p_pin, gen_salt('bf', 10))) returning id into i;
+  return new_session(i);
+end $$;
+
+-- Returns {token} or {error}: an exception would undo the count of wrong tries.
+create or replace function public.pos_login(p_code text, p_staff bigint, p_pin text) returns jsonb
+language plpgsql security definer set search_path = pos, extensions as $$
+declare s pos.staff;
+begin
+  perform public.pos_start(p_code);
+  select * into s from staff where id = p_staff and active for update;
+  if s.id is null then return jsonb_build_object('error', 'This login is switched off.'); end if;
+  if s.locked_until > now() then return jsonb_build_object('error', 'Too many wrong PINs. Try again in ' || ceil(extract(epoch from s.locked_until - now()) / 60) || ' minutes.'); end if;
+  if crypt(coalesce(p_pin, ''), s.pin_hash) = s.pin_hash then
+    update staff set fails = 0, locked_until = null where id = s.id;
+    return jsonb_build_object('token', new_session(s.id));
+  end if;
+  update staff set fails = fails + 1, locked_until = case when (fails + 1) % 5 = 0 then now() + interval '10 minutes' end where id = s.id;
+  return jsonb_build_object('error', 'Wrong PIN. Try again.');
+end $$;
+
+create or replace function public.pos_logout(p_token text) returns void
+language sql security definer set search_path = pos, extensions as $$
+  delete from sessions where token_hash = digest(coalesce(p_token, ''), 'sha256') $$;
+
+-- ---------- reading ----------
+create or replace function public.pos_boot(p_token text) returns jsonb
+language plpgsql stable security definer set search_path = pos as $$
+declare m pos.staff := pos.me(p_token);
+begin
+  return jsonb_build_object('me', jsonb_build_object('id', m.id, 'name', m.name, 'role', m.role),
+    'settings', (select to_jsonb(s) - 'id' - (case when m.role = 'admin' then '' else 'shop_code' end) from settings s),
+    'staff', case when m.role = 'admin' then (select jsonb_agg(jsonb_build_object('id', id, 'name', name, 'role', role, 'active', active) order by role, name) from staff) end,
+    'groups', coalesce((select jsonb_agg(jsonb_build_object('id', g.id, 'name', g.name, 'short', g.short, 'c1', g.c1, 'c2', g.c2,
+      'levels', coalesce((select jsonb_agg(jsonb_build_object('id', l.id, 'name', l.name,
+        'items', coalesce((select jsonb_agg(jsonb_build_object('id', i.id, 'name', i.name, 'kind', i.kind,
+          'sizes', coalesce((select jsonb_agg(jsonb_build_object('id', v.id, 'label', v.label, 'price', v.price, 'stock', v.stock, 'held', v.held) order by v.sort, v.id) from variants v where v.item_id = i.id and v.active), '[]')) order by i.sort, i.id)
+          from items i where i.level_id = l.id and i.active), '[]')) order by l.sort, l.id)
+        from levels l where l.group_id = g.id and l.active), '[]')) order by g.sort, g.id)
+      from groups g where g.active), '[]'));
+end $$;
+
+create or replace function public.pos_sale(p_token text, p_sale bigint) returns jsonb
+language plpgsql stable security definer set search_path = pos as $$
+begin perform pos.me(p_token); return sale_json(p_sale); end $$;
+
+create or replace function public.pos_recent(p_token text) returns jsonb
+language plpgsql stable security definer set search_path = pos as $$
+begin
+  perform pos.me(p_token);
+  return coalesce((select jsonb_agg(sale_json(x.id) order by x.id desc) from (select id from sales order by id desc limit 60) x), '[]');
+end $$;
+
+create or replace function public.pos_customers(p_token text) returns jsonb
+language plpgsql stable security definer set search_path = pos as $$
+begin
+  perform pos.me(p_token);
+  return coalesce((select jsonb_agg(x.j order by x.bal desc, x.name) from (
+    select c.name, coalesce(sum(t.due - t.paid) filter (where t.status = 'held'), 0) bal,
+      jsonb_build_object('id', c.id, 'name', c.name, 'phone', c.phone, 'balance', coalesce(sum(t.due - t.paid) filter (where t.status = 'held'), 0),
+        'sales', jsonb_agg(sale_json(t.id) order by t.id desc)) j
+    from customers c join (select s.*, coalesce((select sum(p.amount) from payments p where p.sale_id = s.id and not p.cancelled), 0) paid from sales s) t on t.customer_id = c.id
+    group by c.id) x), '[]');
+end $$;
+
+-- ---------- selling ----------
+create or replace function public.pos_sell(p_token text, p_key uuid, p_lines jsonb, p_discount int, p_installment boolean, p_paid int, p_method text, p_code text, p_name text, p_phone text) returns jsonb
+language plpgsql security definer set search_path = pos as $$
+declare m pos.staff := pos.me(p_token); r record; sid bigint; tot int := 0; cap int; d int := coalesce(p_discount, 0); cid bigint; ph text := norm_phone(p_phone); nm text := nullif(trim(coalesce(p_name, '')), ''); pay int; dd int;
+begin
+  perform pg_advisory_xact_lock(hashtext(p_key::text));
+  select id into sid from sales where client_key = p_key;
+  if sid is not null then return sale_json(sid); end if;   -- the same sale sent twice is recorded once
+  if p_lines is null or jsonb_typeof(p_lines) <> 'array' or jsonb_array_length(p_lines) = 0 then raise exception 'The sale is empty.'; end if;
+  if exists (select 1 from jsonb_to_recordset(p_lines) x(v bigint, q int) where v is null or q is null or q < 1) then raise exception 'Check the quantities.'; end if;
+
+  perform 1 from variants where id in (select v from jsonb_to_recordset(p_lines) x(v bigint, q int)) order by id for update;
+  for r in select x.v, sum(x.q)::int q, va.id, va.label, va.price, va.stock - va.held free, i.name item
+           from jsonb_to_recordset(p_lines) x(v bigint, q int) left join variants va on va.id = x.v and va.active left join items i on i.id = va.item_id
+           group by x.v, va.id, i.name loop
+    if r.id is null then raise exception 'One of the items is no longer sold. Remove it and try again.'; end if;
+    if r.price = 0 then raise exception '% % has no price yet.', r.item, r.label; end if;
+    if r.q > r.free then raise exception 'Only % left of % %.', r.free, r.item, r.label; end if;
+    tot := tot + r.q * r.price;
+  end loop;
+  cap := discount_cap(tot);
+  if d < 0 or d > cap then
+    if cap = 0 then raise exception 'This sale is too small for a discount.'; end if;
+    raise exception 'The most you can take off this sale is KES %.', cap; end if;
+  dd := tot - d;
+  if nullif(trim(coalesce(p_phone, '')), '') is not null and ph is null then raise exception 'Check the phone number, for example 0712 345 678.'; end if;
+  if p_installment then
+    if nm is null or ph is null then raise exception 'Installments need the customer''s name and phone.'; end if;
+    pay := coalesce(p_paid, 0);
+    if pay < 1 then raise exception 'Type the amount paid now.'; end if;
+    if pay >= dd then raise exception 'That pays in full. Choose Cash or M-Pesa instead.'; end if;
+  else pay := dd; end if;
+  if ph is not null then
+    insert into customers(name, phone) values (coalesce(nm, 'Customer'), ph)
+      on conflict (phone) do update set name = coalesce(nm, customers.name) returning id, name into cid, nm;
+  end if;
+  insert into sales(client_key, customer_id, customer_name, customer_phone, staff_id, total, discount, due, installment, status, given_at, given_by)
+    values (p_key, cid, nm, ph, m.id, tot, d, dd, p_installment, case when p_installment then 'held' else 'given' end,
+            case when not p_installment then now() end, case when not p_installment then m.id end) returning id into sid;
+  insert into sale_lines(sale_id, variant_id, group_id, item_name, detail, qty, price)
+    select sid, va.id, g.id, i.name, g.short || case when (select count(*) from levels l2 where l2.group_id = g.id and l2.active) > 1 then ' ' || l.name else '' end || ', ' || case when va.label ~ '^\d+$' then 'size ' else '' end || va.label, x.q, va.price
+    from (select v, sum(q)::int q, min(o) o from (select (e->>'v')::bigint v, (e->>'q')::int q, o from jsonb_array_elements(p_lines) with ordinality t(e, o)) y group by v) x
+    join variants va on va.id = x.v join items i on i.id = va.item_id join levels l on l.id = i.level_id join groups g on g.id = l.group_id order by x.o;
+  update variants va set stock = stock - case when p_installment then 0 else l.qty end, held = held + case when p_installment then l.qty else 0 end
+    from sale_lines l where l.sale_id = sid and l.variant_id = va.id;
+  perform take_payment(m, p_key, sid, pay, p_method, p_code);
+  return sale_json(sid);
+end $$;
+
+-- Records an installment. The last one hands the goods over: they leave the held pieces and the stock.
+create or replace function public.pos_pay(p_token text, p_key uuid, p_sale bigint, p_amount int, p_method text, p_code text) returns jsonb
+language plpgsql security definer set search_path = pos as $$
+declare m pos.staff := pos.me(p_token); s pos.sales; bal int;
+begin
+  select * into s from sales where id = p_sale for update;
+  if exists (select 1 from payments where client_key = p_key) then return sale_json(p_sale); end if;
+  if s.id is null or s.status <> 'held' then raise exception 'This sale has no balance to pay.'; end if;
+  bal := s.due - (select coalesce(sum(amount), 0) from payments where sale_id = s.id and not cancelled);
+  if coalesce(p_amount, 0) < 1 then raise exception 'Type the amount.'; end if;
+  if p_amount > bal then raise exception 'The balance is only KES %.', bal; end if;
+  perform take_payment(m, p_key, s.id, p_amount, p_method, p_code);
+  if p_amount = bal then
+    perform 1 from variants where id in (select variant_id from sale_lines where sale_id = s.id) order by id for update;
+    update variants v set stock = stock - l.qty, held = held - l.qty from sale_lines l where l.sale_id = s.id and l.variant_id = v.id;
+    update sales set status = 'given', given_at = now(), given_by = m.id where id = s.id;
+  end if;
+  return sale_json(s.id);
+end $$;
+
+create or replace function public.pos_cancel(p_token text, p_sale bigint, p_reason text) returns jsonb
+language plpgsql security definer set search_path = pos as $$
+declare m pos.staff := pos.me(p_token, true); s pos.sales;
+begin
+  select * into s from sales where id = p_sale for update;
+  if s.id is null or s.status = 'cancelled' then raise exception 'This sale is already cancelled.'; end if;
+  if trim(coalesce(p_reason, '')) = '' then raise exception 'Say why the sale is cancelled.'; end if;
+  perform 1 from variants where id in (select variant_id from sale_lines where sale_id = s.id) order by id for update;
+  update variants v set stock = stock + case when s.status = 'given' then l.qty else 0 end, held = held - case when s.status = 'held' then l.qty else 0 end
+    from sale_lines l where l.sale_id = s.id and l.variant_id = v.id;
+  update payments set cancelled = true where sale_id = s.id;
+  update sales set status = 'cancelled', cancelled_at = now(), cancelled_by = m.id, cancel_reason = trim(p_reason) where id = s.id;
+  perform note(m, 'Cancelled sale SD-' || lpad(s.id::text, 4, '0') || ' of KES ' || s.due || ': ' || trim(p_reason));
+  return sale_json(s.id);
+end $$;
+
+-- ---------- stock ----------
+create or replace function public.pos_add_stock(p_token text, p_key uuid, p_lines jsonb) returns void
+language plpgsql security definer set search_path = pos as $$
+declare m pos.staff := pos.me(p_token); r record; t text;
+begin
+  if exists (select 1 from jsonb_to_recordset(p_lines) x(v bigint, q int) where q is null or q < 1 or q > 100000) then raise exception 'Check the numbers.'; end if;
+  perform pg_advisory_xact_lock(hashtext(p_key::text));
+  if exists (select 1 from log where what like '%[' || p_key || ']') then return; end if;
+  for r in select v, sum(q)::int q from jsonb_to_recordset(p_lines) x(v bigint, q int) group by v order by v loop
+    update variants set stock = stock + r.q where id = r.v;
+    if not found then raise exception 'That size no longer exists.'; end if;
+    select concat_ws(', ', t, i.name || ' ' || v.label || ' (' || g.short || ') +' || r.q) into t from variants v join items i on i.id = v.item_id join levels l on l.id = i.level_id join groups g on g.id = l.group_id where v.id = r.v;
+  end loop;
+  if t is null then raise exception 'Type the pieces received.'; end if;
+  perform note(m, 'Added stock: ' || t || ' [' || p_key || ']');
+end $$;
+
+create or replace function public.pos_correct_stock(p_token text, p_variant bigint, p_count int, p_reason text) returns void
+language plpgsql security definer set search_path = pos as $$
+declare m pos.staff := pos.me(p_token, true); v record;
+begin
+  select va.*, i.name item, g.short grp into v from variants va join items i on i.id = va.item_id join levels l on l.id = i.level_id join groups g on g.id = l.group_id where va.id = p_variant for update of va;
+  if v.id is null then raise exception 'That size no longer exists.'; end if;
+  if p_count is null or p_count < 0 then raise exception 'Type the number you counted.'; end if;
+  if p_count < v.held then raise exception '% pieces are held for installment customers, so the count cannot be lower.', v.held; end if;
+  if trim(coalesce(p_reason, '')) = '' then raise exception 'Say why the count changed.'; end if;
+  update variants set stock = p_count where id = p_variant;
+  perform note(m, 'Corrected stock: ' || v.item || ' ' || v.label || ' (' || v.grp || ') from ' || v.stock || ' to ' || p_count || ': ' || trim(p_reason));
+end $$;
+
+-- ---------- products and prices (admin) ----------
+create or replace function public.pos_save_group(p_token text, p_id bigint, p_name text, p_short text, p_c1 text, p_c2 text, p_active boolean) returns bigint
+language plpgsql security definer set search_path = pos as $$
+declare m pos.staff := pos.me(p_token, true); i bigint := p_id; n text := trim(coalesce(p_name, ''));
+begin
+  if n = '' then raise exception 'Type a name.'; end if;
+  if not p_active and exists (select 1 from variants v join items it on it.id = v.item_id join levels l on l.id = it.level_id where l.group_id = p_id and v.held > 0) then raise exception 'Some of its pieces are held for installment customers.'; end if;
+  if i is null then
+    insert into groups(name, short, c1, c2, sort) values (n, coalesce(nullif(trim(p_short), ''), n), coalesce(p_c1, '#4a4450'), coalesce(p_c2, '#d9d2d6'), (select coalesce(max(sort), 0) + 1 from groups)) returning id into i;
+    insert into levels(group_id, name) values (i, 'All');
+  else update groups set name = n, short = coalesce(nullif(trim(p_short), ''), n), c1 = p_c1, c2 = p_c2, active = p_active where id = i; end if;
+  perform note(m, case when p_active then 'Saved ' else 'Removed ' end || n);
+  return i;
+end $$;
+
+create or replace function public.pos_save_level(p_token text, p_id bigint, p_group bigint, p_name text, p_active boolean) returns bigint
+language plpgsql security definer set search_path = pos as $$
+declare m pos.staff := pos.me(p_token, true); i bigint := p_id; n text := trim(coalesce(p_name, ''));
+begin
+  if n = '' then raise exception 'Type a name.'; end if;
+  if i is null then insert into levels(group_id, name, sort) values (p_group, n, (select coalesce(max(sort), 0) + 1 from levels where group_id = p_group)) returning id into i;
+  else
+    if not p_active and exists (select 1 from items where level_id = i and active) then raise exception 'Remove its items first.'; end if;
+    if not p_active and (select count(*) from levels where group_id = (select group_id from levels where id = i) and active) < 2 then raise exception 'Keep at least one level.'; end if;
+    update levels set name = n, active = p_active where id = i; end if;
+  perform note(m, case when p_active then 'Saved level ' else 'Removed level ' end || n);
+  return i;
+end $$;
+
+-- p_sizes: [{id|null, label, price}] in order. Sizes left out are removed.
+create or replace function public.pos_save_item(p_token text, p_id bigint, p_level bigint, p_name text, p_kind text, p_sizes jsonb, p_active boolean) returns bigint
+language plpgsql security definer set search_path = pos as $$
+declare m pos.staff := pos.me(p_token, true); i bigint := p_id; n text := trim(coalesce(p_name, '')); r record; keep bigint[] := '{}'; vid bigint; ch text; old int;
+begin
+  if n = '' then raise exception 'Type the item name.'; end if;
+  if exists (select 1 from jsonb_to_recordset(p_sizes) x(id bigint, label text, price int) where trim(coalesce(label, '')) = '') then raise exception 'Every size needs a name, for example 32 or One size.'; end if;
+  if exists (select 1 from jsonb_to_recordset(p_sizes) x(id bigint, label text, price int) where price is null or price < 0) then raise exception 'Every size needs a price.'; end if;
+  if exists (select 1 from jsonb_to_recordset(p_sizes) x(id bigint, label text, price int) group by lower(trim(label)) having count(*) > 1) then raise exception 'Two sizes have the same name.'; end if;
+  if i is null then insert into items(level_id, name, kind, sort) values (p_level, n, p_kind, (select coalesce(max(sort), 0) + 1 from items where level_id = p_level)) returning id into i;
+  else update items set name = n, kind = p_kind, active = p_active where id = i;
+    if not found then raise exception 'That item no longer exists.'; end if; end if;
+  for r in select (e->>'id')::bigint id, trim(e->>'label') label, (e->>'price')::int price, o from jsonb_array_elements(p_sizes) with ordinality t(e, o) loop
+    if r.id is null then insert into variants(item_id, label, price, sort) values (i, r.label, r.price, r.o) returning id into vid;
+    else
+      select price into old from variants where id = r.id and item_id = i;
+      if old is null then raise exception 'That size no longer exists. Open the item again.'; end if;
+      if old <> r.price then ch := concat_ws(', ', ch, r.label || ' from ' || old || ' to ' || r.price); end if;
+      update variants set label = r.label, price = r.price, sort = r.o, active = true where id = r.id; vid := r.id;
+    end if;
+    keep := keep || vid;
+  end loop;
+  if exists (select 1 from variants where item_id = i and active and (not p_active or not id = any(keep)) and held > 0) then raise exception 'A size you removed is held for an installment customer.'; end if;
+  update variants set active = false where item_id = i and not id = any(keep);
+  perform note(m, case when p_active then 'Saved ' else 'Removed ' end || n || coalesce(', price changed: ' || ch, ''));
+  return i;
+end $$;
+
+-- ---------- settings and people (admin) ----------
+create or replace function public.pos_save_settings(p_token text, p jsonb) returns void
+language plpgsql security definer set search_path = pos as $$
+declare m pos.staff := pos.me(p_token, true); a pos.settings; b pos.settings;
+begin
+  select * into a from settings;
+  if trim(coalesce(p->>'shop_name', a.shop_name)) = '' then raise exception 'Type the shop name.'; end if;
+  if coalesce((p->>'discount_pct')::numeric, 0) not between 0 and 50 then raise exception 'The discount must be between 0 and 50 percent.'; end if;
+  update settings set shop_name = trim(coalesce(p->>'shop_name', shop_name)), shop_phone = trim(coalesce(p->>'shop_phone', shop_phone)), till = trim(coalesce(p->>'till', till)),
+    discount_pct = coalesce((p->>'discount_pct')::numeric, discount_pct), discount_step = coalesce((p->>'discount_step')::int, discount_step), low_stock = coalesce((p->>'low_stock')::int, low_stock) returning * into b;
+  perform note(m, 'Saved settings' || case when (a.discount_pct, a.discount_step) is distinct from (b.discount_pct, b.discount_step) then ', discount limit from ' || a.discount_pct || '% to ' || b.discount_pct || '%, nearest ' || b.discount_step else '' end);
+end $$;
+
+create or replace function public.pos_new_code(p_token text) returns text
+language plpgsql security definer set search_path = pos, extensions as $$
+declare m pos.staff := pos.me(p_token, true); c text := upper(substr(encode(gen_random_bytes(8), 'hex'), 1, 12));
+begin
+  update settings set shop_code = c; delete from sessions where staff_id <> m.id;
+  perform note(m, 'Changed the shop code'); return c;
+end $$;
+
+create or replace function public.pos_save_staff(p_token text, p_id bigint, p_name text, p_role text, p_pin text, p_active boolean) returns void
+language plpgsql security definer set search_path = pos, extensions as $$
+declare m pos.staff := pos.me(p_token, true); n text := trim(coalesce(p_name, '')); i bigint := p_id;
+begin
+  if n = '' then raise exception 'Type the name.'; end if;
+  if exists (select 1 from staff where lower(name) = lower(n) and id is distinct from p_id) then raise exception 'Someone already has that name.'; end if;
+  if p_id = m.id and (p_role <> 'admin' or not p_active) then raise exception 'You cannot switch off your own admin login.'; end if;
+  if i is null then perform check_pin(p_pin); insert into staff(name, role, pin_hash) values (n, p_role, crypt(p_pin, gen_salt('bf', 10)));
+  else
+    update staff set name = n, role = p_role, active = p_active where id = i;
+    if nullif(p_pin, '') is not null then perform check_pin(p_pin); update staff set pin_hash = crypt(p_pin, gen_salt('bf', 10)), fails = 0, locked_until = null where id = i; end if;
+    if i <> m.id then delete from sessions where staff_id = i; end if;
+  end if;
+  perform note(m, 'Saved login for ' || n || ' (' || p_role || case when p_active then '' else ', switched off' end || ')' || case when nullif(p_pin, '') is not null then ', new PIN' else '' end);
+end $$;
+
+-- ---------- reports (admin) ----------
+create or replace function public.pos_report(p_token text, p_from date, p_to date) returns jsonb
+language plpgsql stable security definer set search_path = pos as $$
+declare a timestamptz := p_from::timestamp at time zone 'Africa/Nairobi'; b timestamptz := (p_to + 1)::timestamp at time zone 'Africa/Nairobi';
+begin
+  perform pos.me(p_token, true);
+  return jsonb_build_object(
+    'sold', (select coalesce(sum(due), 0) from sales where status <> 'cancelled' and created_at >= a and created_at < b),
+    'count', (select count(*) from sales where status <> 'cancelled' and created_at >= a and created_at < b),
+    'discounts', (select coalesce(sum(discount), 0) from sales where status <> 'cancelled' and created_at >= a and created_at < b),
+    'cash', (select coalesce(sum(amount), 0) from payments where not cancelled and method = 'Cash' and at >= a and at < b),
+    'mpesa', (select coalesce(sum(amount), 0) from payments where not cancelled and method = 'M-Pesa' and at >= a and at < b),
+    'owed', (select coalesce(sum(s.due - (select coalesce(sum(p.amount), 0) from payments p where p.sale_id = s.id and not p.cancelled)), 0) from sales s where s.status = 'held'),
+    'hours', coalesce((select jsonb_object_agg(h, t) from (select extract(hour from created_at at time zone 'Africa/Nairobi')::int h, sum(due) t from sales where status <> 'cancelled' and created_at >= a and created_at < b group by 1) x), '{}'),
+    'days', coalesce((select jsonb_object_agg(d, t) from (select (created_at at time zone 'Africa/Nairobi')::date d, sum(due) t from sales where status <> 'cancelled' and created_at >= a and created_at < b group by 1) x), '{}'),
+    'groups', coalesce((select jsonb_agg(jsonb_build_object('name', n, 'total', t) order by t desc) from (select g.short n, sum(l.qty * l.price) t from sale_lines l join sales s on s.id = l.sale_id join groups g on g.id = l.group_id where s.status <> 'cancelled' and s.created_at >= a and s.created_at < b group by g.id) x), '[]'),
+    'best', coalesce((select jsonb_agg(jsonb_build_object('name', n, 'qty', q) order by q desc) from (select g.short || ': ' || l.item_name n, sum(l.qty) q from sale_lines l join sales s on s.id = l.sale_id join groups g on g.id = l.group_id where s.status <> 'cancelled' and s.created_at >= a and s.created_at < b group by 1 order by 2 desc limit 5) x), '[]'),
+    'staff', coalesce((select jsonb_agg(jsonb_build_object('name', n, 'cash', c, 'mpesa', mp) order by n) from (select st.name n, coalesce(sum(p.amount) filter (where p.method = 'Cash'), 0) c, coalesce(sum(p.amount) filter (where p.method = 'M-Pesa'), 0) mp from payments p join staff st on st.id = p.staff_id where not p.cancelled and p.at >= a and p.at < b group by st.id) x), '[]'));
+end $$;
+
+create or replace function public.pos_log(p_token text) returns jsonb
+language plpgsql stable security definer set search_path = pos as $$
+begin
+  perform pos.me(p_token, true);
+  return coalesce((select jsonb_agg(jsonb_build_object('at', at, 'who', who, 'what', regexp_replace(what, ' \[[0-9a-f-]{36}\]$', '')) order by id desc) from (select * from log order by id desc limit 100) x), '[]');
+end $$;
+
+create or replace function public.pos_ping() returns int language sql stable as $$ select 1 $$;
+
+-- Only the pos_* functions can be called from outside.
+revoke all on all functions in schema pos from public;
+revoke all on all tables in schema pos from public;
+do $$ declare f record; begin
+  for f in select p.oid::regprocedure s from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public' and p.proname like 'pos\_%' loop
+    execute 'revoke all on function ' || f.s || ' from public'; execute 'grant execute on function ' || f.s || ' to anon, authenticated';
+  end loop; end $$;

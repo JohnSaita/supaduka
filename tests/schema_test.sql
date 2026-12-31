@@ -1,0 +1,96 @@
+\set ON_ERROR_STOP 1
+create temp table t(k text primary key, v text); grant all on t to anon;
+create function pg_temp.fails(q text, want text) returns void language plpgsql as $$
+begin
+  begin execute q; exception when others then
+    if sqlerrm not ilike '%' || want || '%' then raise exception 'wrong error for %: %', q, sqlerrm; end if; return; end;
+  raise exception 'should have failed: %', q; end $$;
+create function pg_temp.g(x text) returns text language sql as $$ select v from t where k = x $$;
+create function pg_temp.is(a anyelement, b anyelement, what text) returns void language plpgsql as $$ begin if a is distinct from b then raise exception '%: got %, wanted %', what, a, b; end if; end $$;
+insert into t select 'code', shop_code from pos.settings;
+-- fixed catalogue for the test: prices and stock
+update pos.variants set price = 1000, stock = 10;
+insert into t select 'v1', min(id)::text from pos.variants; insert into t select 'v2', (min(id)+1)::text from pos.variants;
+insert into t select 'item', min(id)::text from pos.items;
+set role anon;
+select pg_temp.fails('select * from pos.sales', 'permission denied');
+select pg_temp.fails('select pos.new_session(1)', 'permission denied');
+select pg_temp.fails($$select pos_start('nope')$$, 'shop code');
+select pg_temp.fails(format('select pos_setup(%L,%L,%L)', pg_temp.g('code'), 'John', '1111'), 'easy');
+insert into t select 'adm', pos_setup(pg_temp.g('code'), 'John', '5830');
+select pg_temp.fails(format('select pos_setup(%L,%L,%L)', pg_temp.g('code'), 'X', '5831'), 'already');
+select pos_save_staff(pg_temp.g('adm'), null, 'Mercy', 'cashier', '7391', true);
+insert into t select 'mid', s->>'id' from jsonb_array_elements(pos_start(pg_temp.g('code'))->'staff') s where s->>'name' = 'Mercy';
+insert into t select 'cash', pos_login(pg_temp.g('code'), pg_temp.g('mid')::bigint, '7391')->>'token';
+select pg_temp.fails('select pos_boot(null)', 'LOGIN'); select pg_temp.fails($$select pos_boot('zz')$$, 'LOGIN');
+-- cashier cannot do admin work or see the shop code
+select pg_temp.fails(format('select pos_report(%L, current_date, current_date)', pg_temp.g('cash')), 'admin');
+select pg_temp.fails(format('select pos_save_settings(%L, ''{}'')', pg_temp.g('cash')), 'admin');
+select pg_temp.fails(format('select pos_cancel(%L, 1, ''x'')', pg_temp.g('cash')), 'admin');
+select pg_temp.fails(format('select pos_correct_stock(%L, 1, 1, ''x'')', pg_temp.g('cash')), 'admin');
+select pg_temp.is(pos_boot(pg_temp.g('cash'))->'settings' ? 'shop_code', false, 'code hidden');
+select pg_temp.is(pos_boot(pg_temp.g('cash'))->'staff', 'null'::jsonb, 'staff hidden');
+-- discount rule
+reset role;
+select pg_temp.is(array[pos.discount_cap(1250),pos.discount_cap(2499),pos.discount_cap(2500),pos.discount_cap(4500),pos.discount_cap(4670),pos.discount_cap(5000),pos.discount_cap(10000)], array[0,0,50,100,100,100,200], 'cap nearest 50');
+update pos.settings set discount_step = 100;
+select pg_temp.is(array[pos.discount_cap(2400),pos.discount_cap(2500),pos.discount_cap(4600),pos.discount_cap(7000),pos.discount_cap(8000)], array[0,100,100,100,200], 'cap nearest 100');
+update pos.settings set discount_step = 50, discount_pct = 0; select pg_temp.is(pos.discount_cap(90000), 0, 'zero pct');
+update pos.settings set discount_pct = 2;
+create function pg_temp.st(k text) returns text language sql security definer as $$ select stock || '/' || held from pos.variants where id = (select v::bigint from t where t.k = st.k) $$;
+create function pg_temp.sell(tok text, key text, q int, d int, inst boolean, paid int, meth text, code text, nm text, ph text) returns jsonb language sql as $$
+  select pos_sell(pg_temp.g(tok), key::uuid, jsonb_build_array(jsonb_build_object('v', pg_temp.g('v1')::bigint, 'q', q)), d, inst, paid, meth, code, nm, ph) $$;
+set role anon;
+-- full cash sale: stock leaves at once; sent twice counts once
+select pg_temp.is(pg_temp.sell('cash','00000000-0000-0000-0000-000000000001',3,50,false,null,'Cash',null,null,null)->>'due', '2950', 'cash sale');
+select pg_temp.sell('cash','00000000-0000-0000-0000-000000000001',3,50,false,null,'Cash',null,null,null);
+select pg_temp.is(pg_temp.st('v1'), '7/0', 'stock after cash sale');
+select pg_temp.fails($$select pg_temp.sell('cash',gen_random_uuid()::text,3,51,false,null,'Cash',null,null,null)$$, 'most you can take off this sale is KES 50');
+select pg_temp.fails($$select pg_temp.sell('adm',gen_random_uuid()::text,1,1,false,null,'Cash',null,null,null)$$, 'too small');
+select pg_temp.fails($$select pg_temp.sell('cash',gen_random_uuid()::text,3,-5,false,null,'Cash',null,null,null)$$, 'most');
+select pg_temp.fails($$select pg_temp.sell('cash',gen_random_uuid()::text,8,0,false,null,'Cash',null,null,null)$$, 'Only 7 left');
+select pg_temp.fails($$select pg_temp.sell('cash',gen_random_uuid()::text,-1,0,false,null,'Cash',null,null,null)$$, 'quantities');
+select pg_temp.fails($$select pg_temp.sell('cash',gen_random_uuid()::text,1,0,false,null,'M-Pesa','',null,null)$$, 'M-Pesa code');
+-- installment: pieces are held, not sold
+select pg_temp.fails($$select pg_temp.sell('cash',gen_random_uuid()::text,5,0,true,1000,'Cash',null,'Mary',null)$$, 'name and phone');
+select pg_temp.fails($$select pg_temp.sell('cash',gen_random_uuid()::text,5,0,true,5000,'Cash',null,'Mary','0700000412')$$, 'pays in full');
+insert into t select 'sale', pg_temp.sell('cash','00000000-0000-0000-0000-000000000002',5,100,true,2000,'M-Pesa','uab1cd2ef3','Mary','0700 000 412')->>'id';
+select pg_temp.is(pg_temp.st('v1'), '7/5', 'held');
+select pg_temp.is(pos_sale(pg_temp.g('cash'), pg_temp.g('sale')::bigint)->>'status', 'held', 'status held');
+select pg_temp.fails($$select pg_temp.sell('cash',gen_random_uuid()::text,3,0,false,null,'Cash',null,null,null)$$, 'Only 2 left');
+select pg_temp.fails(format($$select pos_pay(%L, gen_random_uuid(), %s, 500, 'M-Pesa', 'UAB1CD2EF3')$$, pg_temp.g('cash'), pg_temp.g('sale')), 'already used');
+select pg_temp.fails(format($$select pos_pay(%L, gen_random_uuid(), %s, 2901, 'Cash', null)$$, pg_temp.g('cash'), pg_temp.g('sale')), 'only KES 2900');
+select pos_pay(pg_temp.g('cash'), '00000000-0000-0000-0000-000000000003', pg_temp.g('sale')::bigint, 1900, 'Cash', null);
+select pos_pay(pg_temp.g('cash'), '00000000-0000-0000-0000-000000000003', pg_temp.g('sale')::bigint, 1900, 'Cash', null);
+select pg_temp.is(pos_customers(pg_temp.g('cash'))->0->>'balance', '1000', 'balance once');
+select pg_temp.is(pg_temp.st('v1'), '7/5', 'still held');
+select pg_temp.fails(format($$select pos_correct_stock(%L, %s, 4, 'count')$$, pg_temp.g('adm'), pg_temp.g('v1')), 'held');
+select pg_temp.fails(format($$select pos_save_item(%L, %s, null, 'Sweater', 'sweater', '[]', true)$$, pg_temp.g('adm'), pg_temp.g('item')), 'held');
+select pg_temp.is(pos_pay(pg_temp.g('cash'), gen_random_uuid(), pg_temp.g('sale')::bigint, 1000, 'Cash', null)->>'status', 'given', 'released');
+select pg_temp.is(pg_temp.st('v1'), '2/0', 'left the shop');
+select pg_temp.fails(format($$select pos_pay(%L, gen_random_uuid(), %s, 1, 'Cash', null)$$, pg_temp.g('cash'), pg_temp.g('sale')), 'no balance');
+-- report: 2950 + 4900 sold; cash 2950+1900+1000, mpesa 2000
+select pg_temp.is((select concat_ws(' ', r->>'sold', r->>'cash', r->>'mpesa', r->>'owed', r->>'discounts') from pos_report(pg_temp.g('adm'), (now() at time zone 'Africa/Nairobi')::date, (now() at time zone 'Africa/Nairobi')::date) r), '7850 5850 2000 0 150', 'report');
+-- cancelling puts stock back (given) or frees held pieces (held)
+select pos_cancel(pg_temp.g('adm'), pg_temp.g('sale')::bigint, 'wrong size'); select pg_temp.is(pg_temp.st('v1'), '7/0', 'cancel given');
+insert into t select 'sale2', pg_temp.sell('cash',gen_random_uuid()::text,4,0,true,500,'M-Pesa','UAB1CD2EF3','Mary','0700000412')->>'id';
+select pg_temp.is(pg_temp.st('v1'), '7/4', 'held again'); select pos_cancel(pg_temp.g('adm'), pg_temp.g('sale2')::bigint, 'changed mind'); select pg_temp.is(pg_temp.st('v1'), '7/0', 'cancel held');
+select pg_temp.fails(format('select pos_cancel(%L, %s, ''x'')', pg_temp.g('adm'), pg_temp.g('sale2')), 'already cancelled');
+-- stock in, once per key
+select pos_add_stock(pg_temp.g('cash'), '00000000-0000-0000-0000-000000000009', jsonb_build_array(jsonb_build_object('v', pg_temp.g('v1')::bigint, 'q', 5)));
+select pos_add_stock(pg_temp.g('cash'), '00000000-0000-0000-0000-000000000009', jsonb_build_array(jsonb_build_object('v', pg_temp.g('v1')::bigint, 'q', 5)));
+select pg_temp.is(pg_temp.st('v1'), '12/0', 'added once');
+-- no price, no sale
+reset role; update pos.variants set price = 0 where id = pg_temp.g('v1')::bigint; set role anon;
+select pg_temp.fails($$select pg_temp.sell('cash',gen_random_uuid()::text,1,0,false,null,'Cash',null,null,null)$$, 'no price');
+-- a price change keeps the stock
+select pos_save_item(pg_temp.g('adm'), pg_temp.g('item')::bigint, null, 'Sweater', 'sweater', jsonb_build_array(jsonb_build_object('id', pg_temp.g('v1')::bigint, 'label', '32', 'price', 1350), jsonb_build_object('label', '44', 'price', 1500)), true);
+select pg_temp.is(pg_temp.st('v1'), '12/0', 'stock kept');
+select pg_temp.fails(format('select pos_sell(%L, gen_random_uuid(), %L, 0, false, null, ''Cash'', null, null, null)', pg_temp.g('cash'), format('[{"v":%s,"q":1}]', pg_temp.g('v2'))), 'no longer sold');
+-- wrong PINs lock the login; switching off ends the session
+select pos_login(pg_temp.g('code'), pg_temp.g('mid')::bigint, '0000') from generate_series(1,5);
+select pg_temp.is(pos_login(pg_temp.g('code'), pg_temp.g('mid')::bigint, '7391')->>'error' like 'Too many%', true, 'locked');
+select pos_save_staff(pg_temp.g('adm'), pg_temp.g('mid')::bigint, 'Mercy', 'cashier', null, false);
+select pg_temp.fails(format('select pos_boot(%L)', pg_temp.g('cash')), 'LOGIN');
+reset role;
+\echo ALL DATABASE CHECKS PASSED
