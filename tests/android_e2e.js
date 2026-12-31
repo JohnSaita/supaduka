@@ -6,7 +6,7 @@ let bad = 0, srv; const ok = (n, c, x = '') => { console.log((c ? 'ok   ' : 'FAI
 const serve = () => { srv = spawn('python3', [__dirname + '/server.py', '8123'], { stdio: 'ignore' }); }, pic = (n) => execSync(`adb exec-out screencap -p > ${out}/${n}.png`);
 const net = async (on) => { if (on) { serve(); sh('cmd connectivity airplane-mode disable'); } else { srv.kill(); sh('cmd connectivity airplane-mode enable'); } await sleep(3000); };
 (async () => {
-  serve(); execSync('adb reverse tcp:8123 tcp:8123'); let [d] = await _android.devices(); d.setDefaultTimeout(40000);
+  serve(); sh('settings put global hide_error_dialogs 1'); execSync('adb reverse tcp:8123 tcp:8123'); let [d] = await _android.devices(); d.setDefaultTimeout(40000);
   const page = async () => { const w = await d.webView({ pkg: PK }), p = await w.page(); p.setDefaultTimeout(20000); return p; };
   const open = async (h = '') => { sh(`am start -W -n ${PK}/.MainActivity ${h ? `-d 'http://localhost:8123/${h}'` : ''}`); await sleep(2500); return page(); };
   const B = (p, t, exact = false) => p.getByRole('button', { name: t, exact }), wait = (p, t) => p.getByText(t).filter({ visible: true }).first().waitFor();
@@ -28,4 +28,4 @@ const net = async (on) => { if (on) { serve(); sh('cmd connectivity airplane-mod
   sh(`am force-stop ${PK}`); p = await open(); await sleep(6000); ok('sent once only', sql('select count(*) from pos.sales') === '2' && !/to send/.test(await p.locator('#app').innerText())); pic('7-after');
   const crash = sh('logcat -d -b crash | grep -c com.supaduka || true'); ok('no crashes', crash === '0', crash);
   srv.kill(); console.log(bad ? bad + ' FAILED' : 'ALL ANDROID CHECKS PASSED'); process.exit(bad ? 1 : 0);
-})().catch((e) => { console.log('STOPPED', e.message.slice(0, 900)); try { pic('stop'); } catch { /* no device */ } srv?.kill(); process.exit(1); });
+})().catch((e) => { console.log('STOPPED', e.message.slice(0, 900)); try { console.log(sh("logcat -d | grep -iE 'supaduka|chromium|lowmemory|lmkd|ANR in' | tail -60")); } catch { /* no device */ } try { pic('stop'); } catch { /* no device */ } srv?.kill(); process.exit(1); });
