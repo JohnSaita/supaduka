@@ -23,4 +23,16 @@ Name and phone are needed. The items stay in the shop and are held for that cust
 Only an admin can cancel a sale (open its receipt) or correct a stock count. Both ask for a reason and appear in the activity log.
 
 **Good to know**
-Selling needs internet. If it drops while saving, press Complete sale again; the sale is never recorded twice. Five wrong PINs lock that person out for 10 minutes. Lock the app when you leave the counter.
+Five wrong PINs lock that person out for 10 minutes. Lock the app when you leave the counter.
+
+## Working without internet
+
+Open the app and log in once on each phone or computer while you have internet. After that you can sell, take installments and payments, cancel sales, add stock and change products with no internet. A bar at the top says you are offline and how many changes are waiting.
+
+- **Sending:** when the internet is back and the app is open, everything is sent by itself, oldest first. Nothing is recorded twice.
+- **Receipts:** a sale made offline has a temporary number such as T-4F09AB. It gets its SD number once sent, and the receipt keeps showing the T number too.
+- **Two devices:** devices cannot see each other's sales while offline, so both may sell the last piece. Both sales are kept, the stock shows below zero, and Settings, Activity log has a line starting "CHECK sale".
+- **Not accepted:** if the database refuses a change, tap the bar at the top to see why. Fix the cause and press Send again. Only an admin can delete one.
+- **Do not lock the app while offline** unless you must. Logging in needs internet.
+- **Do not clear the browser's data** while changes are waiting. They exist only on that device until they are sent.
+- Adding people, changing PINs and changing the shop link need internet, so that PINs are never kept on a device.

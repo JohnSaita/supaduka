@@ -46,43 +46,36 @@ const S = { code: store.get('code') || '', codeIn: store.get('code') || '', toke
 const app = document.getElementById('app'), toastEl = document.getElementById('toast');
 let toastT; const toast = (t) => { toastEl.textContent = t; clearTimeout(toastT); toastT = setTimeout(() => { toastEl.textContent = ''; }, 4500); };
 const admin = () => S.data?.me.role === 'admin';
-const route = () => { const [v, id] = location.hash.slice(1).split('-'); return { v: v || 'sell', id: id ? Number(id) : null }; };
+const route = () => { const m = /^#([a-z]*)(?:-(-?\d+))?/.exec(location.hash) || []; return { v: m[1] || 'sell', id: m[2] ? Number(m[2]) : null }; };
 const go = (to) => { if (location.hash === '#' + to) render(); else location.hash = to; };
 
 // ---------- talking to the database ----------
 async function rpc(fn, args = {}) {
-  const c = new AbortController(), t = setTimeout(() => c.abort(), 20000);
-  let r, j;
-  try {
-    r = await fetch(DUKA.URL + '/rest/v1/rpc/' + fn, { method: 'POST', headers: { 'Content-Type': 'application/json', apikey: DUKA.KEY }, body: JSON.stringify(args), signal: c.signal });
-    const x = await r.text(); j = x ? JSON.parse(x) : null;
-  } catch { S.offline = true; throw new Error('No internet. Check the connection and try again.'); } finally { clearTimeout(t); }
-  S.offline = false;
-  if (r.ok) return j;
-  const m = j?.message || 'Something went wrong. Try again.';
-  if (m.startsWith('LOGIN:')) { signOut(); throw new Error('Please log in again.'); }
-  if (m.startsWith('CODE:')) { S.code = ''; store.set('code', null); throw new Error('That shop code is not right.'); }
-  throw new Error(r.status >= 500 ? 'The database did not answer. Try again.' : m);
+  try { return await post(fn, args); } catch (e) {
+    if (e.message.startsWith('LOGIN:')) { signOut(); throw new Error('Please log in again.'); }
+    if (e.message.startsWith('CODE:')) { S.code = ''; store.set('code', null); throw new Error('That shop code is not right.'); }
+    throw e; }
 }
 const call = (fn, a) => rpc(fn, { p_token: S.token, ...a });
-async function boot() { S.data = await call('pos_boot'); const gs = S.data.groups; if (!gs.some((g) => g.id === S.g)) S.g = gs[0]?.id; }
+const boot = () => pull(['data'], true);
 async function run(fn) { if (S.busy) return; S.busy = true; S.err = ''; render(); try { await fn(); } catch (e) { S.err = e.message; if (S.data) toast(e.message); } S.busy = false; render(); }
-function signOut() { S.token = null; S.data = S.customers = S.recent = S.rep = S.log = S.set = S.ed = S.gr = S.receipt = null; S.pin = ''; store.set('token', null); }
-async function load() { // what this page needs beyond the catalogue
-  const { v, id } = route(); if (!S.token) return;
+function signOut() { S.token = null; dropBase(); S.data = S.customers = S.recent = S.reps = S.log = S.set = S.ed = S.gr = S.receipt = null; S.pin = ''; store.set('token', null); setTimeout(() => { if (!S.token && !S.start && !S.busy) run(begin); }, 0); }
+async function load() { // fresh figures for this page; what is on the device shows meanwhile
+  const { v, id } = route(); if (!S.token || !S.data) return;
+  const parts = { customers: ['customers'], recent: ['recent'], reports: ['rep:' + S.per], log: ['log'] }[v];
   try {
-    if (v === 'customers') S.customers = await call('pos_customers');
-    if (v === 'recent') S.recent = await call('pos_recent');
-    if (v === 'receipt') S.receipt = await call('pos_sale', { p_sale: id });
-    if (v === 'reports' && admin()) S.rep = await call('pos_report', period());
-    if (v === 'log' && admin()) S.log = await call('pos_log');
-  } catch (e) { S.err = e.message; toast(e.message); }
+    if (v === 'receipt') { const s = salesIn(S, id)[0]; if (s) S.receipt = s; else if (id > 0) S.receipt = await call('pos_sale', { p_sale: id }); }
+    else if (parts && (admin() || !/reports|log/.test(v))) await pull(parts);
+  } catch (e) { if (!e.net || !S.data) { S.err = e.message; toast(e.message); } }
   render();
 }
-const period = () => { const t = today(); return S.per === 'Today' ? { p_from: t, p_to: t } : S.per === 'Last 7 days' ? { p_from: addDays(t, -6), p_to: t } : { p_from: t.slice(0, 8) + '01', p_to: t }; };
+const period = (k = S.per) => { const t = today(); return k === 'Today' ? { p_from: t, p_to: t } : k === 'Last 7 days' ? { p_from: addDays(t, -6), p_to: t } : { p_from: t.slice(0, 8) + '01', p_to: t }; };
 
 // ---------- looking things up ----------
 const all = () => S.data.groups.flatMap((g) => g.levels.flatMap((l) => l.items.map((it) => ({ ...it, g, l, where: g.short + (g.levels.length > 1 ? ', ' + l.name : '') }))));
+const normPhone = (p) => { const d = String(p || '').replace(/\D/g, ''); return /^0[17]\d{8}$/.test(d) ? '254' + d.slice(1) : /^254[17]\d{8}$/.test(d) ? d : /^[17]\d{8}$/.test(d) ? '254' + d : null; };
+const cleanCode = (c) => String(c || '').toUpperCase().replace(/\s/g, '');
+const codeWhy = (c) => { const x = cleanCode(c); return !/^[A-Z0-9]{8,12}$/.test(x) ? 'Type the M-Pesa code' : [...(S.recent || []), ...(S.customers || []).flatMap((y) => y.sales)].some((y) => y.payments.some((p) => p.code === x && !p.cancelled)) ? 'That M-Pesa code was already used' : ''; };
 const findV = (id) => { for (const it of all()) { const z = it.sizes.find((x) => x.id === id); if (z) return { it, z }; } return null; };
 const free = (z) => z.stock - z.held;
 const sizeName = (l) => /^\d+$/.test(l) ? 'size ' + l : l;
@@ -91,7 +84,7 @@ const cap = (t, s = S.data.settings) => { const raw = t * s.discount_pct / 100; 
 function sums() {
   const s = S.sale, lines = s.cart.map((c) => ({ ...c, f: findV(c.v) })).filter((c) => c.f), total = lines.reduce((a, c) => a + c.q * c.f.z.price, 0), max = cap(total), d = num(s.disc), over = d > max, due = total - (over ? 0 : d), inst = s.pay === 'Installment', paid = num(s.paid);
   const phoneOk = !s.phone.trim() || /^(0|254|\+254)?[17]\d{8}$/.test(s.phone.replace(/[\s-]/g, '')), needCode = s.pay === 'M-Pesa' || (inst && s.how === 'M-Pesa');
-  const why = !lines.length ? 'Add items first' : over ? 'Lower the discount first' : !phoneOk ? 'Check the phone number' : inst && !(s.name.trim() && s.phone.trim()) ? 'Installments need a name and phone' : inst && !paid ? 'Type the amount paid now' : inst && paid >= due ? 'Paid in full: choose Cash or M-Pesa' : s.pay === 'Cash' && s.cash && num(s.cash) < due ? 'Cash is less than the amount to pay' : needCode && s.code.trim().length < 8 ? 'Type the M-Pesa code' : '';
+  const why = !lines.length ? 'Add items first' : over ? 'Lower the discount first' : !phoneOk ? 'Check the phone number' : inst && !(s.name.trim() && s.phone.trim()) ? 'Installments need a name and phone' : inst && !paid ? 'Type the amount paid now' : inst && paid >= due ? 'Paid in full: choose Cash or M-Pesa' : s.pay === 'Cash' && s.cash && num(s.cash) < due ? 'Cash is less than the amount to pay' : needCode ? codeWhy(s.code) : '';
   return { lines, total, max, d, over, due, inst, paid, needCode, why, count: lines.reduce((a, c) => a + c.q, 0) };
 }
 const saveSale = () => store.set('sale', S.sale);
@@ -145,12 +138,12 @@ function vReceipt(id) {
   const s = S.receipt; if (s?.id !== id) return { t: 'Receipt', back: 'recent', body: h`<p>Loading...</p>` };
   const x = S.data.settings, bal = s.due - s.paid, held = s.status === 'held';
   return { t: 'Receipt ' + s.no, back: 'recent', body: h`<div class="cols"><div class="h"><section class="paper n"><div><div style="text-align:center"><div style="font-size:23px;font-weight:800">${x.shop_name}</div><div class="mut">${x.shop_phone}${x.till ? h`<br>M-Pesa ${x.till}` : ''}</div></div>
-    <div class="row" style="align-items:flex-start"><div>Receipt ${s.no}<br>${day(s.at, { year: 'numeric' })}, ${time(s.at)}</div><div class="r">${s.name || 'Walk-in customer'}<br>Served by ${s.by}</div></div>
+    <div class="row" style="align-items:flex-start"><div>Receipt ${s.no}${s.ref && s.ref !== s.no ? h`<br><span class="mut sm">Made offline as ${s.ref}</span>` : ''}<br>${day(s.at, { year: 'numeric' })}, ${time(s.at)}</div><div class="r">${s.name || 'Walk-in customer'}<br>Served by ${s.by}</div></div>
     <div class="dash tight">${s.lines.map((l) => h`<div class="row" style="align-items:flex-start"><div><b>${l.item}</b><div class="mut sm">${l.detail}, ${l.qty} x ${n(l.price)}</div></div><span>${n(l.qty * l.price)}</span></div>`)}</div>
     <div class="dash"><div class="row"><span>Items total</span><span>${n(s.total)}</span></div>${s.discount ? h`<div class="row"><span>Discount</span><span>-${n(s.discount)}</span></div>` : ''}<div class="row" style="font-size:20px;font-weight:800"><span>Total</span><span>${kes(s.due)}</span></div>
     ${s.payments.filter((p) => !p.cancelled).map((p) => h`<div class="row"><span>${p.method} ${day(p.at)}${p.code ? ' ' + p.code : ''}</span><span>${n(p.amount)}</span></div>`)}</div>
     ${s.status === 'cancelled' ? h`<p class="note">CANCELLED: ${s.reason}</p>` : held ? h`<div class="note row" style="font-size:17px"><span>Balance to pay</span><span>${kes(bal)}</span></div><p class="mut" style="text-align:center">Items are kept at the shop until the balance is paid.</p>` : h`<p class="mut" style="text-align:center">Fully paid. Thank you.</p>`}</div></section></div>
-    <div class="h stack">${s.status === 'cancelled' ? '' : held ? h`<section class="card tight"><h2 class="or">Keep these items in the shop</h2><p>They are set aside for ${s.name}. Hand them over when the balance of ${kes(bal)} is paid.</p><button class="link" style="align-self:flex-start" data-a="go" data-v="customers-${s.customer}">Open the customer's account</button></section>` : h`<p class="note ok">Paid in full. Give the customer their items.</p>`}
+    <div class="h stack">${s.waiting ? h`<p class="note">Saved on this device. It gets its SD number when the internet is back.</p>` : ''}${s.status === 'cancelled' ? '' : held ? h`<section class="card tight"><h2 class="or">Keep these items in the shop</h2><p>They are set aside for ${s.name}. Hand them over when the balance of ${kes(bal)} is paid.</p><button class="link" style="align-self:flex-start" data-a="go" data-v="customers-${s.customer}">Open the customer's account</button></section>` : h`<p class="note ok">Paid in full. Give the customer their items.</p>`}
     <section class="card tight"><h2>Send the receipt</h2><button class="btn go big" data-a="wa">${ic(I.wa)}<span>WhatsApp message${s.phone ? h` to <span class="nw">${showPhone(s.phone)}</span>` : ''}</span></button>${canShare() ? h`<button class="btn alt big" data-a="sharePdf">${ic(I.share)}Share the PDF</button>` : ''}<button class="btn alt big" data-a="pdf">${ic(I.pdf)}Save as PDF</button><button class="btn alt" data-a="go" data-v="sell">Start a new sale</button></section>
     ${admin() && s.status !== 'cancelled' ? h`<section class="card tight">${S.cancel == null ? h`<button class="link" style="align-self:flex-start" data-a="askCancel">Cancel this sale</button>` : h`<h2>Cancel this sale?</h2><p>The items go back on sale and its payments stop counting. Give the customer back ${kes(s.paid)}. This cannot be undone.</p>${inp('cancel', 'Reason')}<div class="wrap"><button class="btn" data-a="cancelSale" ${S.cancel.trim() && !S.busy ? '' : 'disabled'}>Cancel the sale</button><button class="btn alt" data-a="keepSale">Keep it</button></div>`}</section>` : ''}</div></div>` };
 }
@@ -166,7 +159,7 @@ function vCustomers(id) {
   return { t: 'Customers and balances', back: c ? 'customers' : null, body: h`<div class="cols">${list}${c ? h`<div class="h stack"><section class="card row"><div><h2 style="font-size:21px">${c.name}</h2><span class="mut">${showPhone(c.phone)}</span></div><div class="r"><span class="mut sm">Balance</span><div class="n ${c.balance ? 'or' : 'gr'}" style="font-size:22px;font-weight:800">${kes(c.balance)}</div></div></section>${c.sales.map(custSale)}</div>` : h`<div class="h nop"><p class="mut">Choose a customer to see their sales or record a payment.</p></div>`}</div>` };
 }
 function custSale(s) {
-  const bal = s.due - s.paid, f = S.payF, open = f.sale === s.id, a = num(f.amt), bad = !a ? 'Type the amount' : a > bal ? 'More than the balance' : f.how === 'M-Pesa' && f.code.trim().length < 8 ? 'Type the M-Pesa code' : '';
+  const bal = s.due - s.paid, f = S.payF, open = f.sale === s.id, a = num(f.amt), bad = !a ? 'Type the amount' : a > bal ? 'More than the balance' : f.how === 'M-Pesa' ? codeWhy(f.code) : '';
   return h`<section class="card tight"><div class="row"><div><b>${s.no}</b><div class="mut sm">${day(s.at)}</div></div><b class="${state(s)[1]} n">${state(s)[0]}</b></div>
     <div class="mut">${s.lines.map((l) => l.qty + ' ' + l.item + ' (' + l.detail + ')').join('; ')}</div>
     <div class="n"><div class="row line"><span>To pay</span><b>${n(s.due)}</b></div>${s.payments.map((p) => h`<div class="row line"><span>${p.method}${p.code ? ' ' + p.code : ''}<span class="mut sm"> ${day(p.at)}${p.cancelled ? ', cancelled' : ''}</span></span><b class="gr">-${n(p.amount)}</b></div>`)}</div>
@@ -212,7 +205,7 @@ function vSettings() {
 }
 const li = (t, rows, to) => h`<section class="card h"><div class="row" style="padding-bottom:6px"><h2>${t}</h2>${to ? h`<button class="link" data-a="go" data-v="${to}">Open</button>` : ''}</div>${rows.length ? rows.map((r) => h`<div class="row line n"><span>${r[0]}</span><b class="nw">${r[1]}</b></div>`) : h`<p class="mut line">Nothing to show.</p>`}</section>`;
 function vReports() {
-  const r = S.rep, tabs = chips('per', ['Today', 'Last 7 days', 'This month']); if (!r) return { t: 'Reports', act: tabs, body: h`<p>Loading...</p>` };
+  const rp = S.reps?.[S.per], r = rp && (!rp.partial || S.offline || waiting().length) ? rp.r : null, tabs = chips('per', ['Today', 'Last 7 days', 'This month']); if (!r) return { t: 'Reports', act: tabs, body: h`<p>Loading...</p>` };
   const p = period(); let bars = [];
   if (S.per === 'Today') { const hs = Object.keys(r.hours).map(Number), a = Math.min(8, ...hs), b = Math.max(17, ...hs); for (let i = a; i <= b; i += 2) bars.push([i + '-' + (i + 2), (r.hours[i] || 0) + (r.hours[i + 1] || 0)]); }
   else if (S.per === 'Last 7 days') for (let i = 0; i < 7; i++) { const d = addDays(p.p_from, i); bars.push([new Date(d + 'T12:00:00Z').toLocaleDateString('en-GB', { weekday: 'short', timeZone: 'UTC' }), r.days[d] || 0]); }
@@ -220,18 +213,26 @@ function vReports() {
   const top = Math.max(1, ...bars.map((b) => b[1])), gt = Math.max(1, ...r.groups.map((x) => x.total)), short = (v) => v >= 10000 ? (v / 1000).toFixed(1) + 'k' : n(v);
   const low = all().flatMap((it) => it.sizes.filter((z) => free(z) <= S.data.settings.low_stock).map((z) => [it.g.short + ': ' + it.name + ' ' + z.label, free(z) < 1 ? 'Out' : free(z) + ' left', free(z)])).sort((a, b) => a[2] - b[2]);
   return { t: 'Reports', act: tabs, body: h`<div class="onlyp">${chips('per', ['Today', 'Last 7 days', 'This month'])}</div><section class="kpi n"><div><small>Total sold, ${r.count} ${r.count === 1 ? 'sale' : 'sales'}</small><b>${kes(r.sold)}</b></div><div><small>Cash received</small><b>${kes(r.cash)}</b></div><div><small>M-Pesa received</small><b>${kes(r.mpesa)}</b></div><div><small>Discounts given</small><b>${kes(r.discounts)}</b></div><div><small>Customers owe now</small><b>${kes(r.owed)}</b></div></section>
-    <p class="mut sm">Money received includes deposits and balances paid in this period, so it can differ from the total sold.</p>
+    ${S.offline || waiting().length ? h`<p class="note">These are the last figures from the internet plus what was done on this device. Other devices' sales show when you are online.</p>` : ''}<p class="mut sm">Money received includes deposits and balances paid in this period, so it can differ from the total sold.</p>
     <div class="cols"><section class="card a tight"><h2>${S.per === 'Today' ? 'Sales by hour' : S.per === 'Last 7 days' ? 'Sales by day' : 'Sales by dates'}</h2><div class="bars n">${bars.map((b) => h`<div title="${b[0]}: ${kes(b[1])}"><b>${b[1] ? short(b[1]) : ''}</b><i style="height:${Math.round(b[1] / top * 150)}px"></i><em>${b[0]}</em></div>`)}</div></section>
     <section class="card h tight"><h2>Sales by school and group</h2>${r.groups.length ? r.groups.map((x) => h`<div><div class="row n"><span>${x.name}</span><b>${kes(x.total)}</b></div><div class="meter"><i style="width:${(x.total / gt * 100).toFixed(1)}%"></i></div></div>`) : h`<p class="mut">No sales in this period.</p>`}<p class="mut sm">Before discounts.</p></section></div>
-    <div class="cols">${li('Money received by', r.staff.map((x) => [x.name, h`${n(x.cash)} cash, ${n(x.mpesa)} M-Pesa`]))}${li('Best sellers', r.best.map((x) => [x.name, x.qty + ' sold']))}${li('Running low (' + low.length + ')', low.slice(0, 6), 'stock')}</div>` };
+    <div class="cols">${li('Money received by', r.staff.map((x) => [x.name, h`${n(x.cash)} cash, ${n(x.mpesa)} M-Pesa`]))}${li('Best sellers', r.best.slice(0, 5).map((x) => [x.name, x.qty + ' sold']))}${li('Running low (' + low.length + ')', low.slice(0, 6), 'stock')}</div>` };
 }
 const vLog = () => ({ t: 'Activity log', back: 'settings', body: !S.log ? h`<p>Loading...</p>` : h`<section class="card">${S.log.length ? S.log.map((x) => h`<div class="line"><div>${x.what}</div><div class="mut sm">${x.who}, ${day(x.at)}, ${time(x.at)}</div></div>`) : h`<p class="mut">Nothing yet.</p>`}</section>` });
 
+const describe = (o) => { const x = o.args; return { pos_sell: () => 'Sale ' + refOf(o.key) + ' of ' + kes(x.p_lines.reduce((a, l) => a + l.q * l.p, 0) - x.p_discount) + (x.p_name ? ', ' + x.p_name : ''), pos_pay: () => 'Payment of ' + kes(x.p_amount) + ' by ' + x.p_method + (x.p_code ? ' ' + cleanCode(x.p_code) : ''), pos_cancel: () => 'Cancelled sale: ' + x.p_reason, pos_add_stock: () => 'Added ' + n(x.p_lines.reduce((a, l) => a + l.q, 0)) + ' pieces of stock', pos_correct_stock: () => 'Corrected a count from ' + x.p_was + ' to ' + x.p_count, pos_save_settings: () => 'Changed settings' }[o.fn]?.() || (x.p_active ? 'Saved ' : 'Removed ') + x.p_name; };
+const syncBar = () => { const w = waiting().length, b = refused().length; if (!S.offline && !w && !b) return ''; return h`<button class="note syncbar" data-a="go" data-v="sync"><span>${b ? b + (b === 1 ? ' change was' : ' changes were') + ' not accepted' : S.offline ? 'Offline. Keep working, everything is saved on this device' : 'Sending your saved changes'}</span>${w ? h`<b class="nw">${w} to send</b>` : ''}</button>`; };
+function vSync() {
+  const w = waiting(), b = refused(), row = (o, extra) => h`<div class="line tight"><div><b>${describe(o)}</b><div class="mut sm">${o.who}, ${day(o.at)}, ${time(o.at)}</div></div>${extra}</div>`;
+  return { t: 'Saved on this device', back: 'sell', body: h`${b.length ? h`<section class="card tight"><h2 class="or">Not accepted</h2><p class="mut">The database refused these, so they are not counted anywhere. Fix the cause, then send again.</p>${b.map((o) => row(o, h`<p class="note">${o.bad}</p><div class="wrap"><button class="btn alt s" data-a="resend" data-v="${o.key}">Send again</button>${admin() ? h`<button class="btn alt s" data-a="dropOp" data-v="${o.key}">${S.sureOp === o.key ? 'Tap again to delete it for good' : 'Delete'}</button>` : ''}</div>`))}</section>` : ''}
+    <section class="card tight"><h2>Waiting to be sent</h2>${w.length ? h`<p class="mut">They are sent by themselves, oldest first, when the internet is back and this app is open. Do not clear this browser's data before that.</p>${w.map((o) => row(o, ''))}<button class="btn" data-a="syncNow">${syncing ? 'Sending...' : 'Try now'}</button>` : h`<p class="mut">Nothing is waiting.${b.length ? '' : ' Everything is in the database.'}</p>`}</section>` };
+}
 function vLogin() {
   const demo = { c1: '#22386f', c2: '#d9a92b' }, red = { c1: '#a3322b', c2: '#ffffff' }, green = { c1: '#1d6146', c2: '#e9e4d2' }, blue = { c1: '#22386f', c2: '#172850' }, st = S.start;
   const pad = h`<div class="dots" aria-label="${S.pin.length} of 4 digits typed">${[0, 1, 2, 3].map((i) => h`<i class="${i < S.pin.length ? 'on' : ''}"></i>`)}</div><div class="pad">${['1', '2', '3', '4', '5', '6', '7', '8', '9', 'Clear', '0', 'Delete'].map((k) => h`<button type="button" class="${k.length > 1 ? 'w' : ''}" data-a="key" data-v="${k}" ${S.busy ? 'disabled' : ''}>${k}</button>`)}</div>`;
   const err = S.err ? h`<p class="note" role="alert">${S.err}</p>` : '';
   const form = !DUKA.URL ? h`<div class="box"><h2>Not connected yet</h2><p>The database address is missing from config.js.</p></div>`
+    : S.code && !st && !S.busy && S.offline ? h`<div class="box"><h2 style="font-size:24px">No internet</h2><p>Logging in needs the internet. After that you can keep selling without it.</p>${waiting().length ? h`<p class="note">${waiting().length} saved on this device, to be sent when the internet is back.</p>` : ''}<button class="btn big" data-a="retry">Try again</button></div>`
     : !S.code || (!st && !S.busy) ? h`<form data-f="code"><h2 style="font-size:24px">Connect this device</h2><p>Open the shop link on this device, or type the shop code. An admin finds both in Settings.</p>${inp('codeIn', 'Shop code')}${err}<button class="btn big">Continue</button></form>`
     : !st ? h`<div class="box"><p>Opening the shop...</p></div>`
     : st.setup ? h`<div class="box"><h2 style="font-size:24px">Set up the shop</h2><p>You will be the admin. Type your name and choose a 4-digit PIN that is hard to guess.</p>${inp('who', 'Your name')}${pad}${err}<button class="btn big" data-a="setup" ${S.pin.length === 4 && String(S.who || '').trim() && !S.busy ? '' : 'disabled'}>${S.busy ? 'Saving...' : 'Start using the shop'}</button></div>`
@@ -258,16 +259,16 @@ function morph(a, b) {
 }
 const draw = (html) => { const t = document.createElement('div'); t.innerHTML = html; morph(app, t); };
 const TABS = [['sell', 'Sell'], ['customers', 'Customers'], ['stock', 'Stock']], ATABS = [['products', 'Products'], ['reports', 'Reports'], ['settings', 'Settings']];
-const PARENT = { pay: 'sell', receipt: 'sell', recent: 'sell', log: 'settings' };
+const PARENT = { pay: 'sell', receipt: 'sell', recent: 'sell', log: 'settings', sync: 'sell' };
 function render() {
   const a = document.activeElement, fid = a?.id, sel = fid && a.type !== 'color' ? [a.selectionStart, a.selectionEnd] : null, sheetTop = app.querySelector('.sheet')?.scrollTop || 0;
   if (!S.token || !S.data) draw(S.token && !S.err ? '<p style="padding:24px">Opening the shop...</p>' : flat(vLogin()));
   else {
     let { v, id } = route(); if (!admin() && ['products', 'reports', 'settings', 'log'].includes(v)) v = 'sell';
-    const p = ({ sell: vSell, pay: vPay, receipt: vReceipt, recent: vRecent, customers: vCustomers, stock: vStock, products: vProducts, settings: vSettings, reports: vReports, log: vLog }[v] || vSell)(id), cur = PARENT[v] || v, nav = (t, k = cur) => t.map(([x, l]) => h`<button class="${x === k ? 'on' : ''}" ${x === k ? h`aria-current="page"` : ''} data-a="go" data-v="${x}">${ic(I[x], 22)}${l}</button>`);
-    draw(flat(h`<div class="shell"><nav class="side" aria-label="Main"><b>${S.data.settings.shop_name}</b>${nav(TABS)}${admin() ? h`<small style="padding-top:16px">Admin</small>${nav(ATABS)}` : ''}<span class="sp"></span><small>${S.offline ? 'No internet' : 'Connected'}</small><button data-a="lock">${ic(I.lock)}${S.data.me.name}: lock</button></nav>
+    const p = ({ sell: vSell, pay: vPay, receipt: vReceipt, recent: vRecent, customers: vCustomers, stock: vStock, products: vProducts, settings: vSettings, reports: vReports, log: vLog, sync: vSync }[v] || vSell)(id), cur = PARENT[v] || v, nav = (t, k = cur) => t.map(([x, l]) => h`<button class="${x === k ? 'on' : ''}" ${x === k ? h`aria-current="page"` : ''} data-a="go" data-v="${x}">${ic(I[x], 22)}${l}</button>`);
+    draw(flat(h`<div class="shell"><nav class="side" aria-label="Main"><b>${S.data.settings.shop_name}</b>${nav(TABS)}${admin() ? h`<small style="padding-top:16px">Admin</small>${nav(ATABS)}` : ''}<span class="sp"></span><small>${S.offline ? 'Offline' : 'Connected'}</small><button data-a="lock">${ic(I.lock)}${S.data.me.name}: lock</button></nav>
       <header class="phead">${p.back ? h`<button aria-label="Back" data-a="go" data-v="${p.back}">${ic(I.back, 24)}</button>` : ''}<h1>${p.t}</h1><button data-a="lock" aria-label="Lock">${ic(I.lock)}${S.data.me.name}</button></header>
-      <main class="main ${p.bar ? 'bar' : ''}"><div class="top ${p.act ? (v === 'sell' ? '' : 'nop') : 'nop'}"><h1>${p.back ? h`<button class="sq nop" style="display:inline-flex;vertical-align:middle;margin-right:10px" aria-label="Back" data-a="go" data-v="${p.back}">${ic(I.back)}</button>` : ''}${p.t}</h1>${p.act || ''}</div>${S.offline ? h`<p class="note" role="alert">No internet. You can look around, but nothing can be saved until it is back.</p>` : ''}${p.body}</main>
+      <main class="main ${p.bar ? 'bar' : ''}"><div class="top ${p.act ? (v === 'sell' ? '' : 'nop') : 'nop'}"><h1>${p.back ? h`<button class="sq nop" style="display:inline-flex;vertical-align:middle;margin-right:10px" aria-label="Back" data-a="go" data-v="${p.back}">${ic(I.back)}</button>` : ''}${p.t}</h1>${p.act || ''}</div>${syncBar()}${p.body}</main>
       <nav class="tabs" aria-label="Main">${nav([...TABS, ...(admin() ? [['reports', 'Reports'], ['products', 'Admin']] : [])], cur === 'settings' ? 'products' : cur)}</nav></div>${v === 'sell' && S.pick ? vPick() : ''}`));
   }
   if (fid) { const e = document.getElementById(fid); if (e && e !== document.activeElement) { e.focus({ preventScroll: true }); try { if (sel) e.setSelectionRange(...sel); } catch { /* not a text field */ } } }
@@ -282,7 +283,7 @@ function makePdf(s) {
     let y = 13; const line = (a, b, o = {}) => { d.setFont('helvetica', o.b ? 'bold' : 'normal'); d.setFontSize(o.s || 9.5); d.setTextColor(o.g ? 100 : 25); const rows = d.splitTextToSize(String(a), b ? R - L - 24 : R - L); d.text(rows, L, y); if (b) d.text(String(b), R, y, { align: 'right' }); y += rows.length * (o.s || 9.5) * 0.42 + 0.8; }, mid = (t, o = {}) => { d.setFont('helvetica', o.b ? 'bold' : 'normal'); d.setFontSize(o.s || 9); d.setTextColor(o.g ? 100 : 25); const rows = d.splitTextToSize(String(t), R - L); d.text(rows, W / 2, y, { align: 'center' }); y += rows.length * (o.s || 9) * 0.42 + 1; }, rule = () => { d.setDrawColor(150); d.setLineDashPattern([1, 1], 0); d.line(L, y - 1.5, R, y - 1.5); y += 3; };
     d.setFillColor(123, 20, 50); d.rect(0, 0, W, 4, 'F'); d.setFillColor(217, 169, 43); d.rect(0, 4, W, 1, 'F');
     mid(x.shop_name, { b: 1, s: 15 }); y += 1; if (x.shop_phone) mid(x.shop_phone, { g: 1 }); if (x.till) mid('M-Pesa ' + x.till, { g: 1 }); y += 2;
-    line('Receipt ' + s.no, day(s.at, { year: 'numeric' }), { b: 1 }); line(s.name || 'Walk-in customer', time(s.at)); line('Served by ' + s.by, '', { g: 1 }); y += 1; rule();
+    line('Receipt ' + s.no, day(s.at, { year: 'numeric' }), { b: 1 }); if (s.ref && s.ref !== s.no) line('Made offline as ' + s.ref, '', { g: 1 }); line(s.name || 'Walk-in customer', time(s.at)); line('Served by ' + s.by, '', { g: 1 }); y += 1; rule();
     s.lines.forEach((l) => { line(l.item, n(l.qty * l.price), { b: 1 }); line(l.detail + ', ' + l.qty + ' x ' + n(l.price), '', { g: 1, s: 8.5 }); y += 1; }); rule();
     line('Items total', n(s.total)); if (s.discount) line('Discount', '-' + n(s.discount)); y += 2; line('Total', kes(s.due), { b: 1, s: 13 }); s.payments.filter((p) => !p.cancelled).forEach((p) => line(p.method + ' ' + day(p.at) + (p.code ? ' ' + p.code : ''), n(p.amount)));
     y += 1; if (s.status === 'cancelled') mid('CANCELLED', { b: 1, s: 13 }); else if (s.status === 'held') { line('Balance to pay', kes(s.due - s.paid), { b: 1, s: 12 }); y += 1; mid('Items are kept at the shop until the balance is paid.', { g: 1 }); } else mid('Fully paid. Thank you.', { g: 1 });
@@ -294,15 +295,17 @@ const receiptText = (s) => { const x = S.data.settings, bal = s.due - s.paid; re
 // ---------- what buttons do ----------
 const cartSet = (v, q) => { const f = findV(v), m = f ? free(f.z) : 0, c = S.sale.cart; if (q > m) toast('Only ' + m + ' left.'); q = Math.min(q, m); const i = c.findIndex((x) => x.v === v); if (i < 0) { if (q > 0) c.push({ v, q }); } else if (q < 1) c.splice(i, 1); else c[i].q = q; saveSale(); };
 const inCartQ = (v) => S.sale.cart.find((c) => c.v === v)?.q || 0;
-const after = (msg) => async () => { await boot(); if (msg) toast(msg); };
+const saved = (msg) => toast(waiting().length ? 'Saved on this device' : msg);
 const openStock = (id) => { S.st = { item: id, add: {}, key: uid(), fix: null }; };
-const enter = async (token) => { S.token = token; store.set('token', token); S.pin = ''; await boot(); if (/^#shop-/.test(location.hash)) history.replaceState(null, '', location.pathname); go(admin() && !all().some((i) => i.sizes.some((z) => z.price)) ? 'products' : 'sell'); };
+const enter = async (token) => { S.token = token; store.set('token', token); S.pin = ''; await boot(); setTimeout(sync, 0); later(); navigator.storage?.persist?.().catch(() => {}); if (/^#shop-/.test(location.hash)) history.replaceState(null, '', location.pathname); go(admin() && !all().some((i) => i.sizes.some((z) => z.price)) ? 'products' : 'sell'); };
 const tryPin = () => run(async () => { const r = await rpc('pos_login', { p_code: S.code, p_staff: S.who, p_pin: S.pin }); S.pin = ''; if (r.error) throw new Error(r.error); await enter(r.token); });
 const A = {
-  go: (v) => { S.err = ''; go(v); }, set: (v, el) => { const k = el.dataset.k; setP(k, k === 'set.discount_step' ? Number(v) : v); if (k.startsWith('sale.')) saveSale(); if (k === 'per') { S.rep = null; load(); } },
+  go: (v) => { S.err = ''; go(v); }, set: (v, el) => { const k = el.dataset.k; setP(k, k === 'set.discount_step' ? Number(v) : v); if (k.startsWith('sale.')) saveSale(); if (k === 'per') load(); },
   who: (v) => { S.who = Number(v); S.pin = ''; S.err = ''; }, key: (k) => { S.err = ''; S.pin = k === 'Clear' ? '' : k === 'Delete' ? S.pin.slice(0, -1) : (S.pin + k).slice(0, 4); if (S.pin.length === 4 && !S.start.setup) { if (S.who) tryPin(); else { S.pin = ''; S.err = 'Tap your name first.'; } } },
   setup: () => run(async () => { try { await enter(await rpc('pos_setup', { p_code: S.code, p_name: S.who, p_pin: S.pin })); } finally { S.pin = ''; } }),
-  lock: () => run(async () => { const t = S.token; signOut(); S.who = S.start = null; rpc('pos_logout', { p_token: t }).catch(() => {}); await begin(); }),
+  lock: () => { if ((S.offline || navigator.onLine === false) && !S.sureLock) { S.sureLock = true; setTimeout(() => { S.sureLock = false; }, 6000); return toast('You are offline, so you could not log back in until the internet returns. Tap lock again to lock anyway.'); }
+    S.sureLock = false; run(async () => { store.set('bye', [...(store.get('bye') || []), S.token]); signOut(); S.who = S.start = null; setTimeout(sync, 0); if (!queue().length) goodbye(); await begin(); }); },
+  retry: () => run(begin), syncNow: () => { sync(); }, resend: (v) => { saveQueue(queue().map((o) => (o.key === v ? { ...o, bad: undefined, token: o.who === S.data.me.name || /login has ended/.test(o.bad) ? S.token : o.token } : o))); rebuild(); sync(); }, dropOp: (v) => { if (S.sureOp !== v) { S.sureOp = v; return; } S.sureOp = null; saveQueue(queue().filter((o) => o.key !== v)); rebuild(); },
   group: (v) => { S.g = Number(v); S.l = null; S.q = ''; S.ed = null; }, groupStock: (v) => { S.g = Number(v); S.l = null; openStock(null); if (route().id) go('stock'); }, level: (v) => { S.l = Number(v); S.ed = null; if (route().v === 'stock' && route().id) go('stock'); },
   open: (v) => { S.pick = Number(v); S.size = null; S.qty = 1; const it = all().find((x) => x.id === S.pick); if (it.sizes.length === 1 && free(it.sizes[0]) > inCartQ(it.sizes[0].id) && it.sizes[0].price) S.size = it.sizes[0].id; }, close: () => { S.pick = null; },
   closeBg: (v, el, e) => { if (e.target === el) S.pick = S.gr = S.person = null; },
@@ -310,42 +313,47 @@ const A = {
   add: () => { cartSet(S.size, inCartQ(S.size) + S.qty); S.pick = null; toast('Added to the sale'); }, less: (v) => cartSet(Number(v), inCartQ(Number(v)) - 1), more: (v) => cartSet(Number(v), inCartQ(Number(v)) + 1), clear: () => { S.sale = newSale(); saveSale(); },
   disc: (v) => { S.sale.disc = v === '0' ? '' : v; saveSale(); },
   sell: () => run(async () => { const s = S.sale, c = sums(); if (c.why) return;
-    let r; try { r = await call('pos_sell', { p_key: s.key, p_lines: c.lines.map((x) => ({ v: x.v, q: x.q })), p_discount: c.d, p_installment: c.inst, p_paid: c.inst ? c.paid : null, p_method: c.inst ? s.how : s.pay, p_code: c.needCode ? s.code : null, p_name: s.name, p_phone: s.phone }); }
-    catch (e) { if (S.token && !S.offline) await boot().catch(() => {}); throw S.offline ? new Error('No internet, so the sale is not confirmed. Press Complete sale again when it is back. It will not be recorded twice.') : e; }
-    S.receipt = r; S.sale = newSale(); saveSale(); S.cancel = null; go('receipt-' + r.id); boot().then(render).catch(() => {}); }),
+    const tmp = { id: tmpId(), customer: tmpId() }, r = await change('pos_sell', { p_lines: c.lines.map((x) => ({ v: x.v, q: x.q, p: x.f.z.price })), p_discount: c.d, p_installment: c.inst, p_paid: c.inst ? c.paid : null, p_method: c.inst ? s.how : s.pay, p_code: c.needCode ? s.code : null, p_name: s.name, p_phone: s.phone }, tmp, s.key)
+      .catch(async (e) => { if (S.token) await boot().catch(() => {}); throw e; });
+    S.receipt = r.res || salesIn(S, tmp.id)[0]; S.sale = newSale(); saveSale(); S.cancel = null; go('receipt-' + S.receipt.id); }),
   wa: () => { const s = S.receipt; window.open('https://wa.me/' + (s.phone || '') + '?text=' + encodeURIComponent(receiptText(s)), '_blank', 'noopener'); },
   pdf: () => run(async () => { await loadPdf(); makePdf(S.receipt).save('Receipt ' + S.receipt.no + '.pdf'); }),
   sharePdf: async () => { try { await loadPdf(); const f = new File([makePdf(S.receipt).output('blob')], 'Receipt ' + S.receipt.no + '.pdf', { type: 'application/pdf' }); await navigator.share({ files: [f], title: 'Receipt ' + S.receipt.no }); } catch (e) { if (e.name !== 'AbortError') toast('Could not open sharing. Use Save as PDF.'); } },
-  askCancel: () => { S.cancel = ''; }, keepSale: () => { S.cancel = null; }, cancelSale: () => run(async () => { S.receipt = await call('pos_cancel', { p_sale: S.receipt.id, p_reason: S.cancel }); S.cancel = null; await after('Sale cancelled')(); }),
+  askCancel: () => { S.cancel = ''; }, keepSale: () => { S.cancel = null; }, cancelSale: () => run(async () => { const id = S.receipt.id, r = await change('pos_cancel', { p_sale: id, p_reason: S.cancel }); S.receipt = r.res || salesIn(S, id)[0]; S.cancel = null; saved('Sale cancelled'); }),
   cust: (v) => { S.payF = { amt: '', how: 'M-Pesa', code: '', key: uid() }; go('customers-' + v); },
   openPay: (v) => { S.payF = { sale: Number(v), amt: '', how: 'M-Pesa', code: '', key: uid() }; },
-  payBal: () => run(async () => { const f = S.payF; const r = await call('pos_pay', { p_key: f.key, p_sale: f.sale, p_amount: num(f.amt), p_method: f.how, p_code: f.how === 'M-Pesa' ? f.code : null }); S.payF = { amt: '', how: 'M-Pesa', code: '', key: uid() }; S.receipt = r; S.cancel = null; if (r.status === 'given') { go('receipt-' + r.id); boot().then(render); } else { S.customers = await call('pos_customers'); toast('Payment saved. Balance ' + kes(r.due - r.paid)); } }),
+  payBal: () => run(async () => { const f = S.payF, q = await change('pos_pay', { p_sale: f.sale, p_amount: num(f.amt), p_method: f.how, p_code: f.how === 'M-Pesa' ? f.code : null }, {}, f.key), r = q.res || salesIn(S, f.sale)[0]; S.payF = { amt: '', how: 'M-Pesa', code: '', key: uid() }; S.receipt = r; S.cancel = null; if (r.status === 'given') go('receipt-' + r.id); else toast('Payment saved. Balance ' + kes(r.due - r.paid)); }),
   stock: (v) => { openStock(Number(v)); go('stock-' + v); },
-  addStock: () => run(async () => { const it = all().find((x) => x.id === route().id); await call('pos_add_stock', { p_key: S.st.key, p_lines: it.sizes.filter((z) => num(S.st.add[z.id])).map((z) => ({ v: z.id, q: num(S.st.add[z.id]) })) }); openStock(it.id); await after('Stock updated')(); }),
-  fix: () => { S.st.fix = { v: null, n: '', why: '' }; }, fixV: (v) => { S.st.fix.v = Number(v); }, fixSave: () => run(async () => { const f = S.st.fix; await call('pos_correct_stock', { p_variant: f.v, p_count: num(f.n), p_reason: f.why }); S.st.fix = null; await after('Count corrected')(); }),
+  addStock: () => run(async () => { const it = all().find((x) => x.id === route().id); await change('pos_add_stock', { p_lines: it.sizes.filter((z) => num(S.st.add[z.id])).map((z) => ({ v: z.id, q: num(S.st.add[z.id]) })) }, {}, S.st.key); openStock(it.id); saved('Stock updated'); }),
+  fix: () => { S.st.fix = { v: null, n: '', why: '' }; }, fixV: (v) => { S.st.fix.v = Number(v); }, fixSave: () => run(async () => { const f = S.st.fix, z = findV(f.v).z; if (num(f.n) < z.held) throw new Error(z.held + ' pieces are held for installment customers, so the count cannot be lower.'); await change('pos_correct_stock', { p_variant: f.v, p_count: num(f.n), p_was: z.stock, p_reason: f.why }); S.st.fix = null; saved('Count corrected'); }),
   editItem: (v) => { const it = all().find((x) => x.id === Number(v)); S.ed = { id: it.id, name: it.name, kind: it.kind, sizes: it.sizes.map((z) => ({ id: z.id, label: z.label, price: String(z.price || '') })) }; scrollTo(0, 0); }, newItem: () => { S.ed = { id: null, name: '', kind: 'other', sizes: [{ id: null, label: 'One size', price: '' }] }; scrollTo(0, 0); }, closeItem: () => { S.ed = null; },
   addSize: () => { const z = S.ed.sizes.at(-1); S.ed.sizes.push({ id: null, label: z && /^\d+$/.test(z.label) ? String(Number(z.label) + 2) : '', price: z?.price || '' }); }, delSize: (v) => { S.ed.sizes.splice(Number(v), 1); }, samePrice: () => { const p = S.ed.sizes.find((z) => num(z.price))?.price; if (!p) return toast('Type the first price, then tap this.'); S.ed.sizes.forEach((z) => { z.price = p; }); },
   saveItem: () => saveItem(true), dropItem: () => { if (!S.ed.sure) { S.ed.sure = true; return; } saveItem(false); },
   newGroup: () => { S.gr = { id: null, name: '', short: '', c1: '#22386f', c2: '#d9a92b', levels: [], nl: '', split: 'no' }; }, editGroup: () => { const g = curG(); S.gr = { id: g.id, name: g.name, short: g.short, c1: g.c1, c2: g.c2, levels: g.levels.map((l) => ({ id: l.id, name: l.name })), nl: '', split: 'no' }; }, closeGroup: () => { S.gr = null; },
   saveGroup: () => saveGroup(true), dropGroup: () => { if (!S.gr.sure) { S.gr.sure = true; return; } saveGroup(false); },
-  saveLevel: (v) => run(async () => { const d = S.gr, x = v === 'new' ? { id: null, name: d.nl } : d.levels[v]; await call('pos_save_level', { p_id: x.id, p_group: d.id, p_name: x.name, p_active: true }); await after('Saved')(); A.editGroup(); }),
-  dropLevel: (v) => run(async () => { const x = S.gr.levels[v]; await call('pos_save_level', { p_id: x.id, p_group: S.gr.id, p_name: x.name, p_active: false }); S.l = null; await after('Removed')(); A.editGroup(); }),
-  saveSet: () => run(async () => { const s = S.set; await call('pos_save_settings', { p: { ...s, discount_pct: parseFloat(s.discount_pct) || 0, low_stock: num(s.low_stock) } }); S.set = null; await after('Settings saved')(); }),
+  saveLevel: (v) => run(async () => { const d = S.gr, x = v === 'new' ? { id: null, name: d.nl } : d.levels[v]; if (!x.name.trim()) throw new Error('Type a name.'); await saveLevel(x.id, d.id, x.name, true); saved('Saved'); A.editGroup(); }),
+  dropLevel: (v) => run(async () => { const x = S.gr.levels[v]; if (curG().levels.find((l) => l.id === x.id)?.items.length) throw new Error('Remove its items first.'); await saveLevel(x.id, S.gr.id, x.name, false); S.l = null; saved('Removed'); A.editGroup(); }),
+  saveSet: () => run(async () => { const s = S.set, pct = parseFloat(s.discount_pct) || 0; if (!s.shop_name.trim()) throw new Error('Type the shop name.'); if (pct > 50) throw new Error('The discount must be between 0 and 50 percent.'); await change('pos_save_settings', { p: { ...s, discount_pct: pct, low_stock: num(s.low_stock) } }); S.set = null; saved('Settings saved'); }),
   person: (v) => { const u = S.data.staff.find((x) => x.id === Number(v)); S.person = u ? { id: u.id, old: u.name, name: u.name, role: u.role, active: u.active, pin: '' } : { id: null, name: '', role: 'cashier', active: true, pin: '' }; }, closePerson: () => { S.person = null; }, savePerson: () => savePerson(S.person.active), flipPerson: () => savePerson(!S.person.active),
   copyLink: () => navigator.clipboard.writeText(location.origin + location.pathname + '#shop-' + S.data.settings.shop_code).then(() => toast('Link copied'), () => toast('Could not copy. Press and hold the link instead.')),
-  newCode: () => { if (!S.sureCode) { S.sureCode = true; return; } S.sureCode = false; run(async () => { S.code = await call('pos_new_code'); store.set('code', S.code); await after('The old link no longer works')(); }); }
+  newCode: () => { if (!S.sureCode) { S.sureCode = true; return; } S.sureCode = false; run(async () => { if (waiting().length) throw new Error('Wait until your saved changes are sent, then try again.'); S.code = await call('pos_new_code'); store.set('code', S.code); await boot(); toast('The old link no longer works'); }); }
 };
-const saveItem = (on) => run(async () => { const e = S.ed; await call('pos_save_item', { p_id: e.id, p_level: curL().id, p_name: e.name, p_kind: e.kind, p_sizes: e.sizes.map((z) => ({ id: z.id, label: z.label, price: num(z.price) })), p_active: on }); S.ed = null; await after(on ? 'Saved' : 'Removed')(); });
+const saveLevel = async (id, group, name, on) => (await change('pos_save_level', { p_id: id, p_group: group, p_name: name, p_active: on }, { id: id || tmpId() })).id;
+const heldIn = (items) => items.some((it) => it.sizes.some((z) => z.held > 0));
+const saveItem = (on) => run(async () => {
+  const e = S.ed, old = all().find((x) => x.id === e.id), gone = (old?.sizes || []).filter((z) => !on || !e.sizes.some((y) => y.id === z.id)), names = e.sizes.map((z) => z.label.trim().toLowerCase());
+  if (on && new Set(names).size < names.length) throw new Error('Two sizes have the same name.');
+  if (heldIn([{ sizes: gone }])) throw new Error('A size you removed is held for an installment customer.');
+  await change('pos_save_item', { p_id: e.id, p_level: curL().id, p_name: e.name, p_kind: e.kind, p_sizes: e.sizes.map((z) => ({ id: z.id, label: z.label, price: num(z.price) })), p_active: on }, { id: e.id || tmpId(), sizes: e.sizes.map((z) => z.id || tmpId()) }); S.ed = null; saved(on ? 'Saved' : 'Removed'); });
 const curCount = (d) => S.data.groups.find((g) => g.id === d.id)?.levels.reduce((a, l) => a + l.items.length, 0) || 0;
 const saveGroup = (on) => run(async () => {
-  const d = S.gr, id = d.id = await call('pos_save_group', { p_id: d.id, p_name: d.name, p_short: d.short, p_c1: d.c1, p_c2: d.c2, p_active: on });
-  if (on && d.split === 'yes') {
-    await boot(); const have = S.data.groups.find((g) => g.id === id).levels;
-    if (have.length === 1) { await call('pos_save_level', { p_id: have[0].id, p_group: id, p_name: 'Primary', p_active: true }); await call('pos_save_level', { p_id: null, p_group: id, p_name: 'Junior', p_active: true }); }
-  }
-  S.gr = null; S.g = on ? id : null; S.l = null; await after(on ? 'Saved' : 'Removed')();
+  const d = S.gr, g0 = S.data.groups.find((g) => g.id === d.id); if (!on && heldIn(g0.levels.flatMap((l) => l.items))) throw new Error('Some of its pieces are held for installment customers.');
+  const id = (await change('pos_save_group', { p_id: d.id, p_name: d.name, p_short: d.short, p_c1: d.c1, p_c2: d.c2, p_active: on }, { id: d.id || tmpId(), level: d.id ? null : tmpId() })).id;
+  if (S.gr) S.gr.id = id;   // if a later step fails, trying again must not add a second school
+  if (on && d.split === 'yes') { const have = S.data.groups.find((g) => g.id === real(id)).levels; if (have.length === 1) { await saveLevel(have[0].id, id, 'Primary', true); await saveLevel(null, id, 'Junior', true); } }
+  S.gr = null; S.g = on ? real(id) : null; S.l = null; rebuild(); saved(on ? 'Saved' : 'Removed');
 });
-const savePerson = (on) => run(async () => { const p = S.person; await call('pos_save_staff', { p_id: p.id, p_name: p.name, p_role: p.role, p_pin: p.pin || null, p_active: on }); S.person = null; await after('Saved')(); });
+const savePerson = (on) => run(async () => { const p = S.person; if (S.offline) await boot().catch(() => { throw new Error('Changing people and PINs needs the internet, so that PINs are never kept on a device.'); }); await call('pos_save_staff', { p_id: p.id, p_name: p.name, p_role: p.role, p_pin: p.pin || null, p_active: on }); S.person = null; await boot(); toast('Saved'); });
 
 // ---------- starting up ----------
 async function begin() { if (!S.code || !DUKA.URL) return; S.start = await rpc('pos_start', { p_code: S.code }); store.set('code', S.code); if (S.start.setup) S.who = ''; else if (!S.start.staff.some((u) => u.id === S.who)) S.who = S.start.staff.length === 1 ? S.start.staff[0].id : null; }
@@ -355,8 +363,19 @@ app.addEventListener('change', (e) => { if (e.target.type === 'color') render();
 app.addEventListener('submit', (e) => { e.preventDefault(); if (e.target.dataset.f === 'code') { S.code = String(S.codeIn || '').trim().toUpperCase().replace(/^.*#SHOP-/, ''); run(begin); } });
 addEventListener('keydown', (e) => { if (e.key === 'Escape' && (S.pick || S.gr || S.person)) { S.pick = S.gr = S.person = null; render(); } if (!S.data && S.start && !S.busy && !/INPUT|SELECT/.test(e.target.tagName) && !e.ctrlKey && !e.metaKey) { if (/^\d$/.test(e.key)) { A.key(e.key); render(); } else if (e.key === 'Backspace') { A.key('Delete'); render(); } } });
 const shopLink = () => { const m = /^#shop-([0-9A-Za-z]+)/.exec(location.hash); if (!m) return false; const c = m[1].toUpperCase(); history.replaceState(null, '', location.pathname); if (c === S.code && S.token) return false; signOut(); S.start = null; S.code = S.codeIn = c; store.set('code', c); return true; };
-addEventListener('hashchange', () => { if (shopLink()) return void run(begin); const { v, id } = route(); S.pick = null; S.cancel = null; if (v === 'products') S.ed = null; if (v === 'stock' && id !== S.st.item) openStock(id); scrollTo(0, 0); render(); load(); });
-let last = 0; const refresh = async () => { if (!S.token || !S.data || S.busy || document.hidden || Date.now() - last < 10000) return; last = Date.now(); try { await boot(); if (route().v === 'customers') S.customers = await call('pos_customers'); } catch { /* the banner shows it */ } if (!S.busy) render(); };
-setInterval(refresh, 30000); document.addEventListener('visibilitychange', refresh); addEventListener('online', refresh); addEventListener('offline', () => { S.offline = true; render(); });
-(async () => { shopLink(); if (S.token) { try { await boot(); render(); return load(); } catch (e) { S.err = S.token ? e.message : ''; } } if (S.token) { render(); const t = setInterval(async () => { try { await boot(); S.err = ''; clearInterval(t); render(); load(); } catch { if (!S.token) { clearInterval(t); run(begin); } } }, 5000); return; } await run(begin); })();
-if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+addEventListener('hashchange', () => { if (S.fresh && !S.busy) return location.reload(); if (shopLink()) return void run(begin); const { v, id } = route(); S.pick = null; S.cancel = null; if (v === 'products') S.ed = null; if (v === 'stock' && id !== S.st.item) openStock(id); scrollTo(0, 0); render(); load(); });
+const goodbye = () => (store.get('bye') || []).forEach((t) => post('pos_logout', { p_token: t }).then(() => store.set('bye', (store.get('bye') || []).filter((x) => x !== t)), () => {}));
+let last = 0, lastAll = 0; const refresh = async (e) => {
+  if (S.busy || document.hidden || (!e && Date.now() - last < (waiting().length || S.offline ? 8000 : 28000))) return; last = Date.now();
+  if (waiting().length) return void sync(); if (!S.token) { if (!S.start && S.code && S.offline) run(begin); return; } if (!S.data) return;
+  const full = Date.now() - lastAll > 300000; if (full) lastAll = Date.now(); const v = route().v;
+  try { await pull(full ? everything() : ['data', ...(v === 'customers' || v === 'recent' ? [v] : [])]); } catch { /* the bar shows it */ } if (!S.busy) render(); };
+setInterval(refresh, 5000); document.addEventListener('visibilitychange', () => refresh(1)); addEventListener('online', () => refresh(1)); addEventListener('offline', () => { S.offline = true; render(); });
+addEventListener('storage', (e) => { if (e.key === 'duka.queue') { rebuild(); render(); } });
+(async () => {
+  shopLink(); if (!S.token) { setTimeout(sync, 0); return run(begin); }
+  base = await loadBase(); if (base) { rebuild(); render(); load(); setTimeout(sync, 0); lastAll = Date.now(); later(); return; }
+  render(); for (;;) { try { await boot(); S.err = ''; render(); load(); setTimeout(sync, 0); return later(); } catch { if (!S.token) return run(begin); render(); await new Promise((ok) => setTimeout(ok, 5000)); } }
+})();
+// A new version of the app installs in the background and is used from the next page change.
+if ('serviceWorker' in navigator && isSecureContext) { const had = navigator.serviceWorker.controller; navigator.serviceWorker.register('sw.js').then((g) => setInterval(() => { if (!S.offline) g.update().catch(() => {}); }, 1800000)).catch(() => {}); navigator.serviceWorker.addEventListener('controllerchange', () => { if (had) S.fresh = true; }); }

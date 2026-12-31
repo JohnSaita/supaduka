@@ -1,3 +1,4 @@
+@font-face{font-family:'Hanken Grotesk';src:url(font.woff2) format('woff2');font-weight:100 900;font-display:swap}
 :root{--m:#7b1432;--deep:#560d23;--tint:#f8eaee;--ink:#211a1d;--mut:#655a5e;--ln:#e4dcde;--bg:#f5f2f2;--or:#9a3d06;--ort:#fdeee2;--gr:#0b5c42;--grt:#e4f3ec;color-scheme:light}
 *{box-sizing:border-box;min-width:0}
 html,body{margin:0;height:100%}
@@ -68,3 +69,5 @@ input[type=color]{width:64px;height:46px;padding:4px;border:1px solid #b9abb0;bo
 }
 @media(max-height:760px) and (min-width:861px){.pad button{min-height:48px}.login .art{padding:32px 48px}.rail svg{max-width:110px}}
 @media(prefers-reduced-motion:no-preference){.sheet{animation:up .16s ease-out}@keyframes up{from{transform:translateY(24px)}}}
+.syncbar{display:flex;width:100%;align-items:center;justify-content:space-between;gap:12px;min-height:44px;border:0;text-align:left}
+.syncbar span{flex:1 1 0;min-width:0}.syncbar b{flex:none}
