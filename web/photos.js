@@ -54,7 +54,7 @@ async function keepPhoto(p) { // on the device first, so that it can be sent lat
 // Old versions of the Android app cannot open the camera or the gallery.
 const canPhoto = () => !phone || typeof phone.pictures === 'function';
 function photoBox(e) {
-  const src = e.shot ? e.shot.full : e.photo ? largeOf(e.photo) : null, touch = matchMedia('(pointer: coarse)').matches;
+  const src = e.shot ? e.shot.full : e.photo ? largeOf(e.photo) : null, touch = !!phone || /Android|iPhone|iPad/.test(navigator.userAgent);
   const pick = (t, cam) => h`<label class="btn alt s file">${t}<input type="file" accept="image/*" ${cam ? h`capture="environment"` : ''} data-photo="1"></label>`;
   return h`<div class="tight"><b>Photo</b>${src ? h`<img class="photo" src="${src}" alt="Photo of ${e.name || 'the item'}">` : ''}${canPhoto() ? h`<div class="wrap">${touch ? pick('Take a photo', 1) : ''}${pick(touch ? 'From the gallery' : 'Choose a photo')}${src ? h`<button class="btn alt s" data-a="noPhoto">Remove photo</button>` : ''}</div>` : h`<p class="note">To add photos on this phone, install the new version of the Supa Duka app.</p>`}</div>`;
 }

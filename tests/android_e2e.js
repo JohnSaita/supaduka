@@ -38,4 +38,4 @@ const net = async (on) => { if (on) { serve(); sh('cmd connectivity airplane-mod
   sh(`am force-stop ${PK}`); p = await open(); await sleep(6000); ok('sent once only', sql('select count(*) from pos.sales') === '2' && !/to send/.test(await p.locator('#app').innerText())); pic('7-after');
   const crash = sh('logcat -d -b crash | grep -c com.supaduka || true'); ok('no crashes', crash === '0', crash);
   srv.kill(); console.log(bad ? bad + ' FAILED' : 'ALL ANDROID CHECKS PASSED'); process.exit(bad ? 1 : 0);
-})().catch((e) => { console.log('STOPPED', e.message.slice(0, 900)); try { console.log(sh("logcat -d | grep -iE 'supaduka|chromium|lowmemory|lmkd|ANR in' | tail -60")); } catch { /* no device */ } try { pic('stop'); } catch { /* no device */ } srv?.kill(); process.exit(1); });
+})().catch((e) => { console.log('STOPPED', e.message.slice(0, 900)); try { console.log(sh("logcat -d | grep -iE 'AndroidRuntime|ANR in' | tail -25")); } catch { /* no device */ } try { pic('stop'); } catch { /* no device */ } srv?.kill(); process.exit(1); });
