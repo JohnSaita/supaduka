@@ -137,17 +137,34 @@ select pg_temp.fails(format($$select pos_save_level(%L, %s, null, 'All', false)$
 select pos_save_group(pg_temp.g('adm'), (select group_id from pos.levels where id = pg_temp.g('lv2')::bigint), 'Offline School', null, '#111111', '#222222', false);
 select pg_temp.is((select count(*)::int from jsonb_path_query(pos_boot(pg_temp.g('cash')), '$.groups[*].levels[*].items[*].id') x where x::text = pg_temp.g('item')), 1, 'stays with the other school');
 select pg_temp.is((select count(*)::int from pos.item_levels), 0, 'no loose ends');
--- with a logo: a size of its own, KES 100 more, and its price follows the setting
-insert into t select 'lg', group_id::text from pos.levels where id = pg_temp.g('lv1')::bigint;
-insert into t select 'lshirt', pg_temp.sy('adm','00000000-0000-0000-0000-0000000000d1','pos_save_item',jsonb_build_object('p_level',pg_temp.g('lv1')::bigint,'p_name','Logo Shirt','p_kind','shirt','p_sizes',jsonb_build_array(jsonb_build_object('label','32','price',500),jsonb_build_object('label','32','price',600,'logo',pg_temp.g('lg')::bigint)),'p_active',true),null)::text;
-select pg_temp.sy('adm','00000000-0000-0000-0000-0000000000d2','pos_add_stock',jsonb_build_object('p_lines',jsonb_build_array(jsonb_build_object('v',(pg_temp.g('lshirt')::jsonb->'sizes'->>0)::bigint,'q',5),jsonb_build_object('v',(pg_temp.g('lshirt')::jsonb->'sizes'->>1)::bigint,'q',3))),null);
-insert into t select 'ls', pg_temp.sy('cash','00000000-0000-0000-0000-0000000000d3','pos_sell',jsonb_build_object('p_lines',jsonb_build_array(jsonb_build_object('v',(pg_temp.g('lshirt')::jsonb->'sizes'->>1)::bigint,'q',2)),'p_discount',0,'p_installment',false,'p_method','Cash'),null)::text;
-select pg_temp.is(pg_temp.g('ls')::jsonb->>'due', '1200', 'logo price charged');
+-- the logo is added when selling: KES 100 more, off the same stock
+insert into t select 'lshirt', pg_temp.sy('adm','00000000-0000-0000-0000-0000000000d1','pos_save_item',jsonb_build_object('p_level',pg_temp.g('lv1')::bigint,'p_name','Logo Shirt','p_kind','shirt','p_sizes',jsonb_build_array(jsonb_build_object('label','32','price',500,'logo_ok',true),jsonb_build_object('label','34','price',500)),'p_active',true),null)::text;
+insert into t select 'z32', pg_temp.g('lshirt')::jsonb->'sizes'->>0; insert into t select 'z34', pg_temp.g('lshirt')::jsonb->'sizes'->>1;
+select pg_temp.sy('adm','00000000-0000-0000-0000-0000000000d2','pos_add_stock',jsonb_build_object('p_lines',jsonb_build_array(jsonb_build_object('v',pg_temp.g('z32')::bigint,'q',5),jsonb_build_object('v',pg_temp.g('z34')::bigint,'q',5))),null);
+create function pg_temp.two(a int, b int) returns jsonb language sql as $$ select jsonb_build_array(jsonb_build_object('v',pg_temp.g('z32')::bigint,'q',a,'g',true),jsonb_build_object('v',pg_temp.g('z32')::bigint,'q',b)) $$;
+create function pg_temp.zst() returns text language sql as $$ select stock || '/' || held from pos.variants where id = pg_temp.g('z32')::bigint $$;
+insert into t select 'ls', pos_sell(pg_temp.g('cash'),'00000000-0000-0000-0000-0000000000d3',pg_temp.two(2,1),0,false,null,'Cash',null,null,null)::text;
+select pg_temp.is(pg_temp.g('ls')::jsonb->>'due', '1700', 'logo price charged');
 select pg_temp.is(pg_temp.g('ls')::jsonb->'lines'->0->>'detail' like '%size 32, with logo', true, 'receipt says with logo');
-select pg_temp.is((select string_agg(stock::text, ',' order by id) from pos.variants where item_id = (pg_temp.g('lshirt')::jsonb->>'id')::bigint), '5,1', 'separate stock');
+select pg_temp.is(pg_temp.g('ls')::jsonb->'lines'->1->>'detail' like '%size 32', true, 'and without on the other line');
+select pg_temp.is(pg_temp.zst(), '2/0', 'one stock');
+select pg_temp.fails(format($$select pos_sell(%L,'00000000-0000-0000-0000-0000000000d4',%L,0,false,null,'Cash',null,null,null)$$, pg_temp.g('cash'), pg_temp.two(2,1)), 'Only 2 left');
+select pg_temp.fails(format($$select pos_sell(%L,'00000000-0000-0000-0000-0000000000d5',%L,0,false,null,'Cash',null,null,null)$$, pg_temp.g('cash'), jsonb_build_array(jsonb_build_object('v',pg_temp.g('z34')::bigint,'q',1,'g',true))), 'not sold with a logo');
+insert into t select 'lh', pos_sell(pg_temp.g('cash'),'00000000-0000-0000-0000-0000000000d6',pg_temp.two(1,1),0,true,200,'Cash',null,'Logo Customer','0711222333')::text;
+select pg_temp.is(pg_temp.zst(), '2/2', 'both held');
+select pos_pay(pg_temp.g('cash'),'00000000-0000-0000-0000-0000000000d7',(pg_temp.g('lh')::jsonb->>'id')::bigint,900,'Cash',null);
+select pg_temp.is(pg_temp.zst(), '0/0', 'both handed over');
+select pos_cancel(pg_temp.g('adm'),(pg_temp.g('ls')::jsonb->>'id')::bigint,'test');
+select pg_temp.is(pg_temp.zst(), '3/0', 'both lines come back when cancelled');
 select pos_save_settings(pg_temp.g('adm'), '{"logo_price":150}');
-select pg_temp.is((select string_agg(price::text, ',' order by id) from pos.variants where item_id = (pg_temp.g('lshirt')::jsonb->>'id')::bigint), '500,650', 'logo price follows the setting');
+select pg_temp.is(pos_sell(pg_temp.g('cash'),'00000000-0000-0000-0000-0000000000d8',pg_temp.two(1,0) - 1,0,false,null,'Cash',null,null,null)->>'due', '650', 'logo price follows the setting');
 select pos_save_settings(pg_temp.g('adm'), '{"logo_price":100}');
+-- logo pieces made by the first version, with their own stock, move into the plain size when schema.sql runs again
+insert into pos.variants(item_id, label, price, stock, logo_group) select item_id, '34', 600, 4, (select id from pos.groups limit 1) from pos.variants where id = pg_temp.g('z34')::bigint;
+insert into pos.variants(item_id, label, price, stock, logo_group) select item_id, '40', 600, 2, (select id from pos.groups limit 1) from pos.variants where id = pg_temp.g('z34')::bigint;
+\ir ../supabase/schema.sql
+\ir ../supabase/schema.sql
+select pg_temp.is((select string_agg(label || ':' || price || ':' || stock || ':' || logo_ok, ',' order by label) from pos.variants where active and item_id = (pg_temp.g('lshirt')::jsonb->>'id')::bigint), '32:500:2:true,34:500:9:true,40:500:2:true', 'old logo sizes moved over');
 set role anon;
 
 -- an ended login may send offline work for a week, but not work online
