@@ -75,6 +75,13 @@ create table if not exists pos.variants (
 );
 alter table pos.variants drop constraint if exists variants_stock_check, drop constraint if exists variants_check;
 create index if not exists variants_item_idx on pos.variants(item_id);
+-- An item can be worn by several schools: items.level_id is the first place it shows, item_levels the others. One stock for all.
+create table if not exists pos.item_levels (
+  item_id bigint not null references pos.items(id), level_id bigint not null references pos.levels(id), primary key (item_id, level_id)
+);
+create index if not exists item_levels_level_idx on pos.item_levels(level_id);
+-- Set when two items were joined into one, so that a device still using the old size reaches the right stock.
+alter table pos.variants add column if not exists merged_into bigint references pos.variants(id);
 
 create table if not exists pos.customers (
   id bigint generated always as identity primary key,
@@ -277,7 +284,7 @@ begin
       'levels', coalesce((select jsonb_agg(jsonb_build_object('id', l.id, 'name', l.name,
         'items', coalesce((select jsonb_agg(jsonb_build_object('id', i.id, 'name', i.name, 'kind', i.kind, 'photo', (select p.id from photos p where p.item_id = i.id),
           'sizes', coalesce((select jsonb_agg(jsonb_build_object('id', v.id, 'label', v.label, 'price', v.price, 'stock', v.stock, 'held', v.held) order by v.sort, v.id) from variants v where v.item_id = i.id and v.active), '[]')) order by i.sort, i.id)
-          from items i where i.level_id = l.id and i.active), '[]')) order by l.sort, l.id)
+          from items i where i.active and (i.level_id = l.id or exists (select 1 from item_levels il where il.item_id = i.id and il.level_id = l.id))), '[]')) order by l.sort, l.id)
         from levels l where l.group_id = g.id and l.active), '[]')) order by g.sort, g.id)
       from groups g where g.active), '[]'));
 end $$;
@@ -306,6 +313,10 @@ begin
 end $$;
 
 -- ---------- selling ----------
+create or replace function pos.cur_lines(p jsonb) returns jsonb language sql stable set search_path = pos as $$
+  select jsonb_agg(case when va.merged_into is null then e else e || jsonb_build_object('v', va.merged_into) end order by o)
+  from jsonb_array_elements(p) with ordinality t(e, o) left join variants va on va.id = (e->>'v')::bigint $$;
+
 create or replace function public.pos_sell(p_token text, p_key uuid, p_lines jsonb, p_discount int, p_installment boolean, p_paid int, p_method text, p_code text, p_name text, p_phone text) returns jsonb
 language plpgsql security definer set search_path = pos as $$
 declare m pos.staff := pos.me(p_token); r record; sid bigint; tot int := 0; cap int; d int := coalesce(p_discount, 0); cid bigint; ph text := norm_phone(p_phone); nm text := nullif(trim(coalesce(p_name, '')), ''); pay int; dd int; off boolean := offline(); flags text;
@@ -315,6 +326,7 @@ begin
   if sid is not null then return sale_json(sid); end if;   -- the same sale sent twice is recorded once
   if p_lines is null or jsonb_typeof(p_lines) <> 'array' or jsonb_array_length(p_lines) = 0 then raise exception 'The sale is empty.'; end if;
   if exists (select 1 from jsonb_to_recordset(p_lines) x(v bigint, q int) where v is null or q is null or q < 1) then raise exception 'Check the quantities.'; end if;
+  p_lines := cur_lines(p_lines);
 
   perform 1 from variants where id in (select v from jsonb_to_recordset(p_lines) x(v bigint, q int)) order by id for update;
   -- A sale made offline has already happened: it is recorded with the price that was charged, and anything odd is flagged in the log.
@@ -351,10 +363,12 @@ begin
             case when not p_installment then clock() end, case when not p_installment then m.id end, off) returning id into sid;
   insert into sale_lines(sale_id, variant_id, group_id, item_name, detail, qty, price)
     select sid, va.id, g.id, i.name, g.short || case when (select count(*) from levels l2 where l2.group_id = g.id and l2.active) > 1 then ' ' || l.name else '' end || ', ' || case when va.label ~ '^\d+$' then 'size ' else '' end || va.label, x.q, case when off then coalesce(x.p, va.price) else va.price end
-    from (select v, sum(q)::int q, max(p) p, min(o) o from (select (e->>'v')::bigint v, (e->>'q')::int q, (e->>'p')::int p, o from jsonb_array_elements(p_lines) with ordinality t(e, o)) y group by v) x
-    join variants va on va.id = x.v join items i on i.id = va.item_id join levels l on l.id = i.level_id join groups g on g.id = l.group_id order by x.o;
+    from (select v, sum(q)::int q, max(p) p, min(o) o, (array_agg(lv order by o))[1] lv from (select (e->>'v')::bigint v, (e->>'q')::int q, (e->>'p')::int p, (e->>'l')::bigint lv, o from jsonb_array_elements(p_lines) with ordinality t(e, o)) y group by v) x
+    join variants va on va.id = x.v join items i on i.id = va.item_id
+    join levels l on l.id = coalesce((select il.level_id from item_levels il where il.item_id = i.id and il.level_id = x.lv), i.level_id)   -- the school it was sold for
+    join groups g on g.id = l.group_id order by x.o;
   update variants va set stock = stock - case when p_installment then 0 else l.qty end, held = held + case when p_installment then l.qty else 0 end
-    from sale_lines l where l.sale_id = sid and l.variant_id = va.id;
+    from (select variant_id, sum(qty)::int qty from sale_lines where sale_id = sid group by 1) l where l.variant_id = va.id;
   perform take_payment(m, p_key, sid, pay, p_method, p_code);
   if flags is not null then perform note(m, 'CHECK sale SD-' || lpad(sid::text, 4, '0') || ', made offline: ' || flags); end if;
   return sale_json(sid);
@@ -374,7 +388,7 @@ begin
   perform take_payment(m, p_key, s.id, p_amount, p_method, p_code);
   if p_amount = bal then
     perform 1 from variants where id in (select variant_id from sale_lines where sale_id = s.id) order by id for update;
-    update variants v set stock = stock - l.qty, held = held - l.qty from sale_lines l where l.sale_id = s.id and l.variant_id = v.id;
+    update variants v set stock = stock - l.qty, held = held - l.qty from (select variant_id, sum(qty)::int qty from sale_lines where sale_id = s.id group by 1) l where l.variant_id = v.id;
     update sales set status = 'given', given_at = clock(), given_by = m.id where id = s.id;
   end if;
   return sale_json(s.id);
@@ -389,7 +403,7 @@ begin
   if trim(coalesce(p_reason, '')) = '' then raise exception 'Say why the sale is cancelled.'; end if;
   perform 1 from variants where id in (select variant_id from sale_lines where sale_id = s.id) order by id for update;
   update variants v set stock = stock + case when s.status = 'given' then l.qty else 0 end, held = held - case when s.status = 'held' then l.qty else 0 end
-    from sale_lines l where l.sale_id = s.id and l.variant_id = v.id;
+    from (select variant_id, sum(qty)::int qty from sale_lines where sale_id = s.id group by 1) l where l.variant_id = v.id;
   update payments set cancelled = true where sale_id = s.id;
   update sales set status = 'cancelled', cancelled_at = clock(), cancelled_by = m.id, cancel_reason = trim(p_reason) where id = s.id;
   perform note(m, 'Cancelled sale SD-' || lpad(s.id::text, 4, '0') || ' of KES ' || s.due || ': ' || trim(p_reason));
@@ -402,6 +416,7 @@ language plpgsql security definer set search_path = pos as $$
 declare m pos.staff := pos.me(p_token); r record; t text;
 begin
   if exists (select 1 from jsonb_to_recordset(p_lines) x(v bigint, q int) where q is null or q < 1 or q > 100000) then raise exception 'Check the numbers.'; end if;
+  p_lines := cur_lines(p_lines);
   perform pg_advisory_xact_lock(hashtext(p_key::text));
   if exists (select 1 from log where what like '%[' || p_key || ']') then return; end if;
   for r in select v, sum(q)::int q from jsonb_to_recordset(p_lines) x(v bigint, q int) group by v order by v loop
@@ -432,6 +447,11 @@ language plpgsql security definer set search_path = pos as $$
 declare m pos.staff := pos.me(p_token, true); i bigint := p_id; n text := trim(coalesce(p_name, ''));
 begin
   if n = '' then raise exception 'Type a name.'; end if;
+  if not p_active then   -- items that other schools also use stay with them
+    update items it set level_id = (select min(il.level_id) from item_levels il join levels l on l.id = il.level_id join groups g on g.id = l.group_id where il.item_id = it.id and l.group_id <> p_id and l.active and g.active)
+      where level_id in (select id from levels where group_id = p_id) and exists (select 1 from item_levels il join levels l on l.id = il.level_id join groups g on g.id = l.group_id where il.item_id = it.id and l.group_id <> p_id and l.active and g.active);
+    delete from item_levels il using items it where it.id = il.item_id and (il.level_id = it.level_id or il.level_id in (select id from levels where group_id = p_id));
+  end if;
   if not p_active and exists (select 1 from variants v join items it on it.id = v.item_id join levels l on l.id = it.level_id where l.group_id = p_id and v.held > 0) then raise exception 'Some of its pieces are held for installment customers.'; end if;
   if i is null then
     insert into groups(name, short, c1, c2, sort) values (n, coalesce(nullif(trim(p_short), ''), n), coalesce(p_c1, '#4a4450'), coalesce(p_c2, '#d9d2d6'), (select coalesce(max(sort), 0) + 1 from groups)) returning id into i;
@@ -448,7 +468,7 @@ begin
   if n = '' then raise exception 'Type a name.'; end if;
   if i is null then insert into levels(group_id, name, sort) values (p_group, n, (select coalesce(max(sort), 0) + 1 from levels where group_id = p_group)) returning id into i;
   else
-    if not p_active and exists (select 1 from items where level_id = i and active) then raise exception 'Remove its items first.'; end if;
+    if not p_active and (exists (select 1 from items where level_id = i and active) or exists (select 1 from item_levels il join items it on it.id = il.item_id where il.level_id = i and it.active)) then raise exception 'Remove its items first.'; end if;
     if not p_active and (select count(*) from levels where group_id = (select group_id from levels where id = i) and active) < 2 then raise exception 'Keep at least one level.'; end if;
     update levels set name = n, active = p_active where id = i; end if;
   perform note(m, case when p_active then 'Saved level ' else 'Removed level ' end || n);
@@ -481,6 +501,43 @@ begin
   update variants set active = false where item_id = i and not id = any(keep);
   perform note(m, case when p_active then 'Saved ' else 'Removed ' end || n || coalesce(', price changed: ' || ch, ''));
   return i;
+end $$;
+
+-- Shows one item in all the places in p_levels, with one stock. p_join lists items that were entered separately and are really
+-- the same thing: [{"item": 12, "add": true}]. add = their pieces are counted on top; false = it was the same pile, counted twice.
+create or replace function public.pos_share_item(p_token text, p_item bigint, p_levels jsonb, p_join jsonb) returns void
+language plpgsql security definer set search_path = pos as $$
+declare m pos.staff := pos.me(p_token, true); it pos.items; o pos.items; j record; w record; t bigint; lv bigint[]; ch text;
+begin
+  perform 1 from items where id = p_item or id in (select (e->>'item')::bigint from jsonb_array_elements(coalesce(p_join, '[]')) e) order by id for update;
+  select * into it from items where id = p_item and active;
+  if it.id is null then raise exception 'That item no longer exists.'; end if;
+  select array_agg(l.id order by l.id) into lv from levels l join groups g on g.id = l.group_id where l.active and g.active and l.id in (select x::bigint from jsonb_array_elements_text(p_levels) x);
+  if lv is null then raise exception 'Choose at least one school.'; end if;
+  for j in select distinct on (1) (e->>'item')::bigint id, coalesce((e->>'add')::boolean, false) plus from jsonb_array_elements(coalesce(p_join, '[]')) e loop
+    select * into o from items where id = j.id and active;
+    if o.id is null or o.id = it.id then raise exception 'The item to join no longer exists. Open the item again.'; end if;
+    perform 1 from variants where item_id in (it.id, o.id) order by id for update;
+    for w in select * from variants where item_id = o.id and active loop
+      select id into t from variants where item_id = it.id and active and lower(trim(label)) = lower(trim(w.label));
+      if t is null then update variants set item_id = it.id, sort = sort + 1000 where id = w.id;   -- a size only the other one had
+      else
+        update variants set stock = stock + case when j.plus then w.stock else 0 end, held = held + w.held where id = t;
+        update sale_lines set variant_id = t where variant_id = w.id;
+        update variants set merged_into = t where merged_into = w.id;
+        update variants set active = false, stock = 0, held = 0, merged_into = t where id = w.id;
+      end if;
+    end loop;
+    if exists (select 1 from photos where item_id = it.id) then delete from photos where item_id = o.id; else update photos set item_id = it.id where item_id = o.id; end if;
+    delete from item_levels where item_id = o.id; update items set active = false where id = o.id;
+    ch := concat_ws(', ', ch, 'joined with ' || o.name || ' of ' || (select g.short from levels l join groups g on g.id = l.group_id where l.id = o.level_id) || case when j.plus then ' (pieces added)' else ' (same pieces)' end);
+  end loop;
+  if ch is not null and not exists (select 1 from variants where item_id = it.id and active and trim(label) !~ '^\d{1,6}$') then   -- keep number sizes in order
+    update variants v set sort = x.o from (select id, row_number() over (order by trim(label)::int) o from variants where item_id = it.id and active) x where x.id = v.id; end if;
+  if not it.level_id = any(lv) then update items set level_id = lv[1] where id = it.id returning * into it; end if;
+  delete from item_levels where item_id = it.id;
+  insert into item_levels select it.id, x from unnest(lv) x where x <> it.level_id;
+  perform note(m, it.name || ' is now sold for ' || (select string_agg(g.short || case when (select count(*) from levels l2 where l2.group_id = g.id and l2.active) > 1 then ' ' || l.name else '' end, ', ' order by g.sort, l.sort, l.id) from levels l join groups g on g.id = l.group_id where l.id = any(lv)) || coalesce('; ' || ch, ''));
 end $$;
 
 -- p_photo null takes the photo away.
@@ -589,6 +646,7 @@ begin
   elsif p_fn = 'pos_cancel' then res := public.pos_cancel(p_token, (a->>'p_sale')::bigint, a->>'p_reason');
   elsif p_fn = 'pos_add_stock' then perform public.pos_add_stock(p_token, p_key, a->'p_lines');
   elsif p_fn = 'pos_correct_stock' then
+    a := a || jsonb_build_object('p_variant', (select coalesce(merged_into, id) from variants where id = (a->>'p_variant')::bigint));
     n := (a->>'p_count')::int;
     -- Offline, other devices may have sold since the count: apply the difference that was found, not the old number.
     if p_at is not null then select greatest(held, stock + n - (a->>'p_was')::int) into n from variants where id = (a->>'p_variant')::bigint for update; end if;
@@ -600,6 +658,7 @@ begin
   elsif p_fn = 'pos_save_item' then
     i := public.pos_save_item(p_token, (a->>'p_id')::bigint, (a->>'p_level')::bigint, a->>'p_name', a->>'p_kind', a->'p_sizes', (a->>'p_active')::boolean);
     res := jsonb_build_object('id', i, 'sizes', (select jsonb_agg(id order by sort, id) from variants where item_id = i and active));
+  elsif p_fn = 'pos_share_item' then perform public.pos_share_item(p_token, (a->>'p_item')::bigint, a->'p_levels', a->'p_join');
   elsif p_fn = 'pos_save_photo' then perform public.pos_save_photo(p_token, (a->>'p_item')::bigint, (a->>'p_photo')::uuid, a->>'p_thumb', a->>'p_full');
   elsif p_fn = 'pos_save_settings' then perform public.pos_save_settings(p_token, a->'p');
   else raise exception 'Unknown change.'; end if;

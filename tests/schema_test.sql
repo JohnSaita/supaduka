@@ -113,6 +113,32 @@ select pg_temp.fails(format($$select pos_save_photo(%L, %s, null, null, null)$$,
 select pg_temp.fails($$select pos_photos('zz', '[]', false)$$, 'LOGIN');
 select pos_save_photo(pg_temp.g('adm'), pg_temp.g('item')::bigint, null, null, null);
 select pg_temp.is(pos_boot(pg_temp.g('cash'))::text like '%00000000f001%', false, 'photo removed');
+-- one item for two schools. Two separate items are joined; the old size still reaches the right stock.
+reset role;
+insert into t select 'lv1', level_id::text from pos.items where id = pg_temp.g('item')::bigint;
+insert into t select 'lv2', (pg_temp.g('newg')::jsonb->>'level');
+insert into t select 'twin', pg_temp.sy('adm','00000000-0000-0000-0000-0000000000c1','pos_save_item',jsonb_build_object('p_level',pg_temp.g('lv2')::bigint,'p_name','Sweater','p_kind','sweater','p_sizes','[{"label":"32","price":1400},{"label":"XXL","price":1900}]'::jsonb,'p_active',true),now())::text;
+insert into t select 'tv', pg_temp.g('twin')::jsonb->'sizes'->>0;
+select pg_temp.sy('adm','00000000-0000-0000-0000-0000000000c2','pos_add_stock',jsonb_build_object('p_lines',jsonb_build_array(jsonb_build_object('v',pg_temp.g('tv')::bigint,'q',10))),null);
+insert into t select 'tsale', pg_temp.sy('cash','00000000-0000-0000-0000-0000000000c3','pos_sell',jsonb_build_object('p_lines',jsonb_build_array(jsonb_build_object('v',pg_temp.g('tv')::bigint,'q',2)),'p_discount',0,'p_installment',true,'p_paid',100,'p_method','Cash','p_name','Jo','p_phone','0711000111'),null)->>'id';
+select pg_temp.fails(format($$select pos_share_item(%L, %s, '[]', '[]')$$, pg_temp.g('adm'), pg_temp.g('item')), 'at least one');
+select pg_temp.fails(format($$select pos_share_item(%L, %s, '[1]', '[]')$$, pg_temp.g('cash'), pg_temp.g('item')), 'admin');
+select pg_temp.sy('adm','00000000-0000-0000-0000-0000000000c4','pos_share_item',jsonb_build_object('p_item',pg_temp.g('item')::bigint,'p_levels',jsonb_build_array(pg_temp.g('lv1')::bigint,pg_temp.g('lv2')::bigint),'p_join',jsonb_build_array(jsonb_build_object('item',(pg_temp.g('twin')::jsonb->>'id')::bigint,'add',true))),null);
+select pg_temp.is(pg_temp.st('v1'), '12/2', 'joined stock and held pieces');
+select pg_temp.is((select count(*)::int from jsonb_path_query(pos_boot(pg_temp.g('cash')), '$.groups[*].levels[*].items[*].id') x where x::text = pg_temp.g('item')), 2, 'shows in both schools');
+select pg_temp.is((select count(*)::int from pos.variants where item_id = pg_temp.g('item')::bigint and active and label = 'XXL'), 1, 'extra size moved');
+select pg_temp.is(pg_temp.sy('cash','00000000-0000-0000-0000-0000000000c5','pos_sell',jsonb_build_object('p_lines',jsonb_build_array(jsonb_build_object('v',pg_temp.g('tv')::bigint,'q',3,'p',1350,'l',pg_temp.g('lv2')::bigint)),'p_discount',0,'p_installment',false,'p_method','Cash'),now())->'lines'->0->>'detail', 'Offline School, size 32', 'sold for the second school');
+select pg_temp.is(pg_temp.st('v1'), '9/2', 'one stock');
+select pg_temp.sy('cash','00000000-0000-0000-0000-0000000000c6','pos_pay',jsonb_build_object('p_sale',pg_temp.g('tsale')::bigint,'p_amount',2700,'p_method','Cash'),null);
+select pg_temp.is(pg_temp.st('v1'), '7/0', 'installment from before joining is handed over from the one stock');
+select pg_temp.sy('adm','00000000-0000-0000-0000-0000000000c7','pos_cancel',jsonb_build_object('p_sale',pg_temp.g('tsale')::bigint,'p_reason','test'),null);
+select pg_temp.is(pg_temp.st('v1'), '9/0', 'cancelled goes back to the one stock');
+select pg_temp.fails(format($$select pos_save_level(%L, %s, null, 'All', false)$$, pg_temp.g('adm'), pg_temp.g('lv2')), 'items first');
+select pos_save_group(pg_temp.g('adm'), (select group_id from pos.levels where id = pg_temp.g('lv2')::bigint), 'Offline School', null, '#111111', '#222222', false);
+select pg_temp.is((select count(*)::int from jsonb_path_query(pos_boot(pg_temp.g('cash')), '$.groups[*].levels[*].items[*].id') x where x::text = pg_temp.g('item')), 1, 'stays with the other school');
+select pg_temp.is((select count(*)::int from pos.item_levels), 0, 'no loose ends');
+set role anon;
+
 -- an ended login may send offline work for a week, but not work online
 reset role; update pos.sessions set created_at = now() - interval '3 days', expires_at = now() - interval '2 days' where staff_id = pg_temp.g('mid')::bigint;
 set role anon;
