@@ -33,16 +33,19 @@ const refOf = (key) => 'T-' + key.slice(0, 6).toUpperCase();
 
 // ---------- applying one change to a copy of the shop ----------
 const eachItem = (d, f) => d.groups.forEach((g) => g.levels.forEach((l) => l.items.forEach((it) => f(it, l, g))));
-const sizeIn = (d, id) => { let r = null; eachItem(d, (it, l, g) => it.sizes.forEach((z) => { if (z.id === id) r = { z, it, l, g }; })); return r; };
+// An item worn by several schools is listed in each, but is one object, so its stock changes everywhere at once.
+const oneObject = (d) => { const m = new Map(); d.groups.forEach((g) => g.levels.forEach((l) => { l.items = l.items.map((it) => { if (!m.has(it.id)) m.set(it.id, it); return m.get(it.id); }); })); return d; };
+const sizeIn = (d, id, lv) => { let r = null; eachItem(d, (it, l, g) => it.sizes.forEach((z) => { if (z.id === id && (!r || l.id === lv)) r = { z, it, l, g }; })); return r; };
 const dayOf = (at) => new Date(at).toLocaleDateString('en-CA', { timeZone: TZ }), hourOf = (at) => Number(new Date(at).toLocaleTimeString('en-GB', { timeZone: TZ, hour: '2-digit' }).slice(0, 2));
 const salesIn = (D, id) => [...(D.recent || []), ...(D.customers || []).flatMap((c) => c.sales)].filter((s) => s.id === id);
 const inReports = (D, at, f) => { const d = dayOf(at); Object.values(D.reps || {}).forEach((x) => { if (d >= x.p_from && d <= x.p_to) f(x.r, d); }); };
 const addTo = (list, name, make, f) => { let x = list.find((y) => y.name === name); if (!x) list.push(x = { name, ...make }); f(x); };
 const countPay = (D, op, at, amount, method) => inReports(D, at, (r) => { const k = method === 'Cash' ? 'cash' : 'mpesa'; r[k] += amount; addTo(r.staff, op.who, { cash: 0, mpesa: 0 }, (x) => { x[k] += amount; }); });
 
+const dropFrom = (d, id) => d.groups.forEach((g) => g.levels.forEach((l) => { l.items = l.items.filter((y) => y.id !== id); }));
 const APPLY = {
   pos_sell(D, op, res) {
-    const x = op.args, found = x.p_lines.map((l) => ({ ...l, f: sizeIn(D.data, l.v) })), phone = normPhone(x.p_phone);
+    const x = op.args, found = x.p_lines.map((l) => ({ ...l, f: sizeIn(D.data, l.v, l.l) })), phone = normPhone(x.p_phone);
     let s = res && structuredClone(res);
     if (!s) {
       const total = x.p_lines.reduce((a, l) => a + l.q * l.p, 0), due = total - x.p_discount, paid = x.p_installment ? x.p_paid : due;
@@ -92,10 +95,17 @@ const APPLY = {
     if (!x.p_active) { if (i >= 0) g.levels.splice(i, 1); } else if (i >= 0) g.levels[i].name = x.p_name.trim(); else g.levels.push({ id: op.tmp.id, name: x.p_name.trim(), items: [] });
   },
   pos_save_item(D, op) {
-    const x = op.args; let l; D.data.groups.forEach((g) => g.levels.forEach((y) => { if (y.id === x.p_level) l = y; })); if (!l) return;
-    const i = l.items.findIndex((y) => y.id === op.tmp.id), old = l.items[i]; if (!x.p_active) { if (i >= 0) l.items.splice(i, 1); return; }
+    const x = op.args; let l, old; D.data.groups.forEach((g) => g.levels.forEach((y) => { if (y.id === x.p_level) l = y; old ||= y.items.find((z) => z.id === op.tmp.id); }));
+    if (!x.p_active) return dropFrom(D.data, op.tmp.id);
     const it = { id: op.tmp.id, name: x.p_name.trim(), kind: x.p_kind, photo: old?.photo || null, sizes: x.p_sizes.map((z, k) => { const o = old?.sizes.find((y) => y.id === z.id); return { id: op.tmp.sizes[k], label: z.label.trim(), price: z.price, stock: o?.stock || 0, held: o?.held || 0 }; }) };
-    if (i >= 0) l.items[i] = it; else l.items.push(it);
+    if (old) Object.assign(old, it); else l?.items.push(it);
+  },
+  pos_share_item(D, op) {
+    const x = op.args, find = (id) => { let r; eachItem(D.data, (y) => { if (y.id === id) r = y; }); return r; }, it = find(x.p_item); if (!it) return;
+    (x.p_join || []).forEach((j) => { const o = find(j.item); if (!o) return;
+      o.sizes.forEach((w) => { const z = it.sizes.find((y) => y.label.trim().toLowerCase() === w.label.trim().toLowerCase()); if (!z) it.sizes.push(w); else { z.held += w.held; if (j.add) z.stock += w.stock; } });
+      if (it.sizes.every((y) => /^\d{1,6}$/.test(y.label.trim()))) it.sizes.sort((a, b) => a.label - b.label); it.photo ||= o.photo; dropFrom(D.data, o.id); });
+    D.data.groups.forEach((g) => g.levels.forEach((l) => { const has = l.items.includes(it), want = x.p_levels.includes(l.id); if (want && !has) l.items.push(it); if (has && !want) l.items.splice(l.items.indexOf(it), 1); }));
   },
   pos_save_photo(D, op) { eachItem(D.data, (it) => { if (it.id === op.args.p_item) it.photo = op.args.p_photo; }); },
   pos_save_settings(D, op) { Object.assign(D.data.settings, op.args.p); }
@@ -141,7 +151,7 @@ function confirmed(op, res) { // the database has it: move the change from the q
   saveQueue(queue().filter((o) => o.key !== op.key).map((o) => (m.size ? { ...swapIds(o, m), key: o.key, token: o.token } : o)));
   if (base) { APPLY[op.fn](base, swapIds(op, m), res); keepBase(); }
   if (m.size) {
-    ['ed', 'gr', 'payF', 'st', 'sale'].forEach((k) => { if (S[k]) S[k] = swapIds(S[k], m); }); ['g', 'l', 'pick', 'size'].forEach((k) => { if (m.has(S[k])) S[k] = m.get(S[k]); }); saveSale();
+    ['ed', 'gr', 'payF', 'st', 'sale'].forEach((k) => { if (S[k]) S[k] = swapIds(S[k], m); }); ['g', 'l', 'pick', 'pickL', 'size'].forEach((k) => { if (m.has(S[k])) S[k] = m.get(S[k]); }); saveSale();
     if (S.receipt && m.has(S.receipt.id)) S.receipt = res;
     const { v, id } = route(); if (m.has(id)) history.replaceState(null, '', '#' + v + '-' + m.get(id));
   }
@@ -199,7 +209,7 @@ async function pull(parts, first) {
     await Promise.all(parts.map(async (p) => { const rep = p.startsWith('rep:') && period(p.slice(4)), [fn, a] = rep ? ['pos_report', rep] : SOURCES[p](); got[p] = rep ? { ...rep, r: await post(fn, { p_token: tok, ...a }) } : await post(fn, { p_token: tok }); }));
   } catch (e) { if (/^LOGIN:/.test(e.message) && S.token === tok) { signOut(); throw new Error('Please log in again.'); } throw e; }
   if (S.token !== tok || v !== ver) return false;
-  base ||= { token: tok }; for (const p in got) { if (p.startsWith('rep:')) (base.reps ||= {})[p.slice(4)] = got[p]; else base[p] = got[p]; }
+  if (got.data) oneObject(got.data); base ||= { token: tok }; for (const p in got) { if (p.startsWith('rep:')) (base.reps ||= {})[p.slice(4)] = got[p]; else base[p] = got[p]; }
   keepBase(); rebuild(); return true;
 }
 const everything = () => ['data', 'customers', 'recent', ...(S.data?.me.role === 'admin' ? [...PERIODS.map((p) => 'rep:' + p), 'log'] : [])];

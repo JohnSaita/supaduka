@@ -53,3 +53,11 @@ Products, tap an item, then Take a photo or From the gallery (Choose a photo on 
 - On the selling screen, tap an item and then its small photo to see it larger.
 - A photo added with no internet is sent by itself later. It never holds up a sale.
 - On an Android phone, adding photos needs version 1.1 or newer of the app.
+
+## The same clothes for more than one school
+
+Products, tap the item, then under "Other schools with the same item" tick every school that uses it, and Save. All those schools then share one stock, the same sizes, prices and photo. A sale for one school takes the piece off for all. The receipt and the reports show the school you picked when selling.
+
+- **Already entered twice?** The app finds the item with the same name in the other school (or you choose it from the list) and makes the two into one. It asks whether the pieces there should be added, or are the same pieces counted twice.
+- **To stop sharing with one school,** open the item and untick that school.
+- If two schools pay different prices for the same clothes, keep them as separate items.
