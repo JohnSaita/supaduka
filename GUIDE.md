@@ -61,3 +61,11 @@ Products, tap the item, then under "Other schools with the same item" tick every
 - **Already entered twice?** The app finds the item with the same name in the other school (or you choose it from the list) and makes the two into one. It asks whether the pieces there should be added, or are the same pieces counted twice.
 - **To stop sharing with one school,** open the item and untick that school.
 - If two schools pay different prices for the same clothes, keep them as separate items.
+
+## Shirts with or without a school logo
+
+Products, tap the shirt, then under School logo choose "Sold with a logo too". Under each size tick Without logo, With logo, or both, and Save. Then add stock: pieces with the logo are counted apart from plain ones.
+
+- **When selling,** tap the shirt and choose Without logo or With logo, then the size. The receipt says "with logo".
+- **Price:** type the price without logo. The logo adds KES 100; an admin can change that in Settings, and every item with a logo follows.
+- **Shared clothes:** schools that share a shirt share only the plain pieces. Each school has its own logo pieces; open the shirt under that school to set them.
