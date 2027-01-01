@@ -1,0 +1,18 @@
+ok   first start offline explains itself
+ok   online sale
+ok   PDF saved in Downloads
+/sdcard/Download/Supa Duka/Receipt SD-0001.pdf: 1 file pulled, 0 skipped. 0.1 MB/s (5255 bytes in 0.043s)
+ok   share sheet opens
+ok   WhatsApp link leaves the app
+Warning: Activity not started, its current task has been brought to the front
+ok   camera opens
+ok   camera photo saved in the shop
+photo size 5151|11451
+ok   gallery opens
+ok   back button goes back a page
+ok   opens offline with the unsent sale, after being killed at once
+ok   not in the database yet
+ok   sent when internet is back
+ok   sent once only
+ok   no crashes
+ALL ANDROID CHECKS PASSED
