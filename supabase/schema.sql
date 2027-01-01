@@ -56,6 +56,14 @@ create table if not exists pos.items (
   name text not null, kind text not null default 'other',
   sort int not null default 0, active boolean not null default true
 );
+-- One optional photo per item, already shrunk by the app. Kept apart from items so that loading the shop stays quick:
+-- pos_boot sends only the photo's id, and each device fetches a photo once.
+create table if not exists pos.photos (
+  id uuid primary key,
+  item_id bigint not null unique references pos.items(id),
+  thumb text not null, photo text not null,
+  created_at timestamptz not null default now()
+);
 -- stock = pieces in the shop. held = pieces kept aside for installment customers. For sale = stock - held.
 create table if not exists pos.variants (
   id bigint generated always as identity primary key,
@@ -267,7 +275,7 @@ begin
     'staff', case when m.role = 'admin' then (select jsonb_agg(jsonb_build_object('id', id, 'name', name, 'role', role, 'active', active) order by role, name) from staff) end,
     'groups', coalesce((select jsonb_agg(jsonb_build_object('id', g.id, 'name', g.name, 'short', g.short, 'c1', g.c1, 'c2', g.c2,
       'levels', coalesce((select jsonb_agg(jsonb_build_object('id', l.id, 'name', l.name,
-        'items', coalesce((select jsonb_agg(jsonb_build_object('id', i.id, 'name', i.name, 'kind', i.kind,
+        'items', coalesce((select jsonb_agg(jsonb_build_object('id', i.id, 'name', i.name, 'kind', i.kind, 'photo', (select p.id from photos p where p.item_id = i.id),
           'sizes', coalesce((select jsonb_agg(jsonb_build_object('id', v.id, 'label', v.label, 'price', v.price, 'stock', v.stock, 'held', v.held) order by v.sort, v.id) from variants v where v.item_id = i.id and v.active), '[]')) order by i.sort, i.id)
           from items i where i.level_id = l.id and i.active), '[]')) order by l.sort, l.id)
         from levels l where l.group_id = g.id and l.active), '[]')) order by g.sort, g.id)
@@ -475,6 +483,28 @@ begin
   return i;
 end $$;
 
+-- p_photo null takes the photo away.
+create or replace function public.pos_save_photo(p_token text, p_item bigint, p_photo uuid, p_thumb text, p_full text) returns void
+language plpgsql security definer set search_path = pos as $$
+declare m pos.staff := pos.me(p_token, true); n text;
+begin
+  select name into n from items where id = p_item for update;
+  if n is null then raise exception 'That item no longer exists.'; end if;
+  if p_photo is not null and (coalesce(p_thumb, '') !~ '^data:image/jpeg;base64,[A-Za-z0-9+/]+=*$' or coalesce(p_full, '') !~ '^data:image/jpeg;base64,[A-Za-z0-9+/]+=*$') then raise exception 'That is not a photo the app can use.'; end if;
+  if length(p_thumb) > 60000 or length(p_full) > 300000 then raise exception 'That photo is too big.'; end if;
+  delete from photos where item_id = p_item;
+  if p_photo is not null then insert into photos(id, item_id, thumb, photo) values (p_photo, p_item, p_thumb, p_full); end if;
+  perform note(m, case when p_photo is null then 'Removed the photo of ' else 'Changed the photo of ' end || n);
+end $$;
+
+create or replace function public.pos_photos(p_token text, p_ids jsonb, p_full boolean) returns jsonb
+language plpgsql stable security definer set search_path = pos as $$
+begin
+  perform pos.me(p_token);
+  return coalesce((select jsonb_object_agg(id, case when p_full then photo else thumb end) from
+    (select * from photos where id in (select x::uuid from jsonb_array_elements_text(p_ids) x) limit 30) p), '{}');
+end $$;
+
 -- ---------- settings and people (admin) ----------
 create or replace function public.pos_save_settings(p_token text, p jsonb) returns void
 language plpgsql security definer set search_path = pos as $$
@@ -570,6 +600,7 @@ begin
   elsif p_fn = 'pos_save_item' then
     i := public.pos_save_item(p_token, (a->>'p_id')::bigint, (a->>'p_level')::bigint, a->>'p_name', a->>'p_kind', a->'p_sizes', (a->>'p_active')::boolean);
     res := jsonb_build_object('id', i, 'sizes', (select jsonb_agg(id order by sort, id) from variants where item_id = i and active));
+  elsif p_fn = 'pos_save_photo' then perform public.pos_save_photo(p_token, (a->>'p_item')::bigint, (a->>'p_photo')::uuid, a->>'p_thumb', a->>'p_full');
   elsif p_fn = 'pos_save_settings' then perform public.pos_save_settings(p_token, a->'p');
   else raise exception 'Unknown change.'; end if;
   insert into synced(key, result) values (p_key, res);

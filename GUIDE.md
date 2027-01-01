@@ -45,3 +45,11 @@ Install SupaDuka.apk on each Android phone or tablet. Open the file, allow insta
 - PDF receipts are saved in Downloads, in a folder named Supa Duka. Share the PDF opens WhatsApp and other apps.
 - Improvements to the shop arrive by themselves when the phone is online. A new APK is needed only if the Android part changes; install it over the old one.
 - Before removing the app or clearing its data, check that nothing is waiting to be sent.
+
+## Product photos
+
+Products, tap an item, then Take a photo or From the gallery (Choose a photo on a computer), then Save. Each item can have one photo. The app shrinks it first, so it uses little internet and does not slow selling. Items without a photo show a drawing.
+
+- On the selling screen, tap an item and then its small photo to see it larger.
+- A photo added with no internet is sent by itself later. It never holds up a sale.
+- On an Android phone, adding photos needs version 1.1 or newer of the app.

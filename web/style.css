@@ -71,3 +71,5 @@ input[type=color]{width:64px;height:46px;padding:4px;border:1px solid #b9abb0;bo
 @media(prefers-reduced-motion:no-preference){.sheet{animation:up .16s ease-out}@keyframes up{from{transform:translateY(24px)}}}
 .syncbar{display:flex;width:100%;align-items:center;justify-content:space-between;gap:12px;min-height:44px;border:0;text-align:left}
 .syncbar span{flex:1 1 0;min-width:0}.syncbar b{flex:none}
+.ph{flex:none;display:block;border-radius:8px;object-fit:cover}.tile .pic.shot{padding:0}.tile .pic>.ph{width:100%;height:128px;border-radius:0}.photo{display:block;width:100%;max-height:300px;object-fit:contain;border-radius:10px;background:#ece6e7}.zoom{flex:none;padding:0;border:0;background:none}
+.file{position:relative;overflow:hidden;cursor:pointer}.file input{position:absolute;inset:0;opacity:0;min-height:0;cursor:pointer}.file:focus-within{outline:3px solid var(--m);outline-offset:2px}

@@ -16,7 +16,7 @@ import java.io.*;
 /** Shows the shop app. The page itself keeps the shop and unsent changes on the phone (web/offline.js);
  *  this class adds what a page cannot do in an Android app: save and share PDFs, open WhatsApp, and write unsent changes to a file. */
 public class MainActivity extends Activity {
-  private String home; private WebView web; private View noNet; private TextView head, words; private boolean failed; private byte[] pdf;
+  private String home; private WebView web; private View noNet; private TextView head, words; private boolean failed; private byte[] pdf; private ValueCallback<Uri[]> picture;
 
   @Override protected void onCreate(Bundle b) {
     super.onCreate(b);
@@ -42,6 +42,19 @@ public class MainActivity extends Activity {
       @Override public void onPageFinished(WebView v, String u) { if (!failed) noNet.setVisibility(View.GONE); }
       @Override public boolean onRenderProcessGone(WebView v, RenderProcessGoneDetail d) { recreate(); return true; }
     });
+    web.setWebChromeClient(new WebChromeClient() {
+      @Override public boolean onShowFileChooser(WebView v, ValueCallback<Uri[]> cb, FileChooserParams p) {
+        if (picture != null) picture.onReceiveValue(null);
+        picture = cb;
+        try {
+          if (!p.isCaptureEnabled()) { startActivityForResult(p.createIntent(), 2); return true; }
+          File f = new File(Receipts.dir(MainActivity.this), "camera.jpg"); f.getParentFile().mkdirs(); f.delete();
+          Intent i = new Intent(MediaStore.ACTION_IMAGE_CAPTURE).putExtra(MediaStore.EXTRA_OUTPUT, shared("camera.jpg")).addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+          i.setClipData(ClipData.newRawUri("", shared("camera.jpg"))); startActivityForResult(i, 3);
+        } catch (ActivityNotFoundException e) { picture = null; say("No app on this phone can do that."); return false; }
+        return true;
+      }
+    });
     java.util.regex.Matcher m = java.util.regex.Pattern.compile("Chrome/(\\d+)").matcher(s.getUserAgentString());
     if (m.find() && Integer.parseInt(m.group(1)) < 98) { failed = true; head.setText("Update needed"); words.setText("Open the Play Store, update \"Android System WebView\" and \"Google Chrome\", then open this app again."); noNet.setVisibility(View.VISIBLE); return; }
     web.loadUrl(linkIn(getIntent()));
@@ -65,6 +78,7 @@ public class MainActivity extends Activity {
     l.addView(h); l.addView(t); l.addView(b); l.setVisibility(View.GONE); return l;
   }
 
+  private Uri shared(String n) { return new Uri.Builder().scheme("content").authority(getPackageName() + ".receipts").appendPath(n).build(); }
   private void outside(Uri u) {
     String s = String.valueOf(u.getScheme()); if (!s.equals("https") && !s.equals("tel") && !s.equals("mailto")) return;
     try { startActivity(new Intent(Intent.ACTION_VIEW, u)); } catch (ActivityNotFoundException e) { say("No app on this phone can open that."); }
@@ -77,6 +91,12 @@ public class MainActivity extends Activity {
   }
 
   @Override protected void onActivityResult(int q, int r, Intent d) {
+    if (q == 2 || q == 3) {
+      if (picture == null) return;
+      boolean shot = q == 3 && r == RESULT_OK && new File(Receipts.dir(this), "camera.jpg").length() > 0;
+      picture.onReceiveValue(shot ? new Uri[] { shared("camera.jpg") } : q == 2 ? WebChromeClient.FileChooserParams.parseResult(r, d) : null);
+      picture = null; return;
+    }
     if (q != 1 || r != RESULT_OK || d == null || d.getData() == null || pdf == null) return;
     try (OutputStream o = getContentResolver().openOutputStream(d.getData())) { o.write(pdf); say("Receipt saved"); } catch (Exception e) { say("Could not save the PDF."); }
     pdf = null;
@@ -90,6 +110,8 @@ public class MainActivity extends Activity {
       File f = kept(); if (!f.exists()) return "";
       try (DataInputStream i = new DataInputStream(new FileInputStream(f))) { byte[] b = new byte[(int) f.length()]; i.readFully(b); return new String(b, "UTF-8"); } catch (IOException e) { return ""; }
     }
+    /** Tells the page that this version can open the camera and the gallery. */
+    @JavascriptInterface public boolean pictures() { return true; }
     @JavascriptInterface public void open(final String u) { runOnUiThread(new Runnable() { @Override public void run() { outside(Uri.parse(u)); } }); }
     @JavascriptInterface public void savePdf(final String name, String b64) {
       final byte[] b = Base64.decode(b64, Base64.DEFAULT);
@@ -113,7 +135,7 @@ public class MainActivity extends Activity {
         write(new File(d, n), Base64.decode(b64, Base64.DEFAULT));
       } catch (IOException e) { say("Could not share the PDF. The phone may be full."); return; }
       runOnUiThread(new Runnable() { @Override public void run() {
-        Uri u = new Uri.Builder().scheme("content").authority(getPackageName() + ".receipts").appendPath(n).build();
+        Uri u = shared(n);
         Intent i = new Intent(Intent.ACTION_SEND).setType("application/pdf").putExtra(Intent.EXTRA_STREAM, u).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
         i.setClipData(ClipData.newRawUri(n, u)); startActivity(Intent.createChooser(i, "Share the receipt"));
       } });

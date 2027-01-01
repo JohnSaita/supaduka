@@ -14,7 +14,8 @@ const queue = () => store.get('queue') || [];
 // The Android app writes the queue to a file at once (a phone may shut the app before the browser part has written it).
 const phone = window.DukaApp; try { const q = phone && phone.load(); if (q) localStorage.setItem('duka.queue', q); } catch { /* keep what localStorage has */ }
 const saveQueue = (q) => { try { if (phone && !phone.keep(JSON.stringify(q))) throw 0; localStorage.setItem('duka.queue', JSON.stringify(q)); } catch { throw new Error('This device has no space left, so the change was not saved. Free some space and try again.'); } };
-const waiting = () => queue().filter((o) => !o.bad), refused = () => queue().filter((o) => o.bad);
+const waiting = () => queue().filter((o) => !o.bad), urgent = () => waiting().filter((o) => o.fn !== 'pos_save_photo'), // photos never hold up sales
+  refused = () => queue().filter((o) => o.bad);
 
 // Things made offline get a temporary negative number until the database gives the real one.
 let lastTmp = 0; const tmpId = () => { lastTmp = Math.max(lastTmp + 1, Date.now() * 1000 + Math.floor(Math.random() * 1000)); return -lastTmp; };
@@ -93,9 +94,10 @@ const APPLY = {
   pos_save_item(D, op) {
     const x = op.args; let l; D.data.groups.forEach((g) => g.levels.forEach((y) => { if (y.id === x.p_level) l = y; })); if (!l) return;
     const i = l.items.findIndex((y) => y.id === op.tmp.id), old = l.items[i]; if (!x.p_active) { if (i >= 0) l.items.splice(i, 1); return; }
-    const it = { id: op.tmp.id, name: x.p_name.trim(), kind: x.p_kind, sizes: x.p_sizes.map((z, k) => { const o = old?.sizes.find((y) => y.id === z.id); return { id: op.tmp.sizes[k], label: z.label.trim(), price: z.price, stock: o?.stock || 0, held: o?.held || 0 }; }) };
+    const it = { id: op.tmp.id, name: x.p_name.trim(), kind: x.p_kind, photo: old?.photo || null, sizes: x.p_sizes.map((z, k) => { const o = old?.sizes.find((y) => y.id === z.id); return { id: op.tmp.sizes[k], label: z.label.trim(), price: z.price, stock: o?.stock || 0, held: o?.held || 0 }; }) };
     if (i >= 0) l.items[i] = it; else l.items.push(it);
   },
+  pos_save_photo(D, op) { eachItem(D.data, (it) => { if (it.id === op.args.p_item) it.photo = op.args.p_photo; }); },
   pos_save_settings(D, op) { Object.assign(D.data.settings, op.args.p); }
 };
 const emptyReport = (D) => ({ sold: 0, count: 0, discounts: 0, cash: 0, mpesa: 0, owed: (D.customers || []).reduce((a, c) => a + c.balance, 0), hours: {}, days: {}, groups: [], best: [], staff: [] });
@@ -110,12 +112,13 @@ function rebuild() {
   S.customers?.sort((a, b) => b.balance - a.balance || a.name.localeCompare(b.name));
   if (S.receipt) S.receipt = salesIn(D, S.receipt.id)[0] || S.receipt;
   if (!S.data.groups.some((g) => g.id === S.g)) S.g = S.data.groups[0]?.id;
+  loadPhotos();
 }
 
 // ---------- talking to the database ----------
 // Errors with .net = true mean the database could not be reached, so nothing is known about the result.
-async function post(fn, args, ms = 20000) {
-  const net = () => { S.offline = true; return Object.assign(new Error('No internet. Check the connection and try again.'), { net: true }); };
+async function post(fn, args, ms = 20000, quiet) { // quiet: a slow photo does not mean the shop is offline
+  const net = () => { if (!quiet) S.offline = true; return Object.assign(new Error('No internet. Check the connection and try again.'), { net: true }); };
   if (navigator.onLine === false) throw net();
   const c = new AbortController(), t = setTimeout(() => c.abort(), ms); let r, j;
   try {
@@ -127,7 +130,12 @@ async function post(fn, args, ms = 20000) {
   if (!r.ok) throw new Error(j?.message || 'Something went wrong. Try again.');
   return j;
 }
-const send = (op, at) => post('pos_sync', { p_token: op.token, p_key: op.key, p_fn: op.fn, p_args: op.args, p_at: at }, at ? 20000 : 9000);
+const sendPhoto = async (op) => {
+  const id = op.args.p_photo, [t, f] = id ? [await kvGet('th:' + id), await kvGet('ph:' + id)] : [];
+  if (id && !(t && f)) throw new Error('The photo is no longer on this device. Add it again.');
+  return post('pos_sync', { p_token: op.token, p_key: op.key, p_fn: op.fn, p_args: { ...op.args, p_thumb: t, p_full: f }, p_at: op.at }, 60000, true);
+};
+const send = (op, at) => op.fn === 'pos_save_photo' ? sendPhoto(op) : post('pos_sync', { p_token: op.token, p_key: op.key, p_fn: op.fn, p_args: op.args, p_at: at }, at ? 20000 : 9000);
 function confirmed(op, res) { // the database has it: move the change from the queue into base, with its real numbers
   const m = realIds(op, res); ver++; m.forEach((v, k) => known.set(k, v));
   saveQueue(queue().filter((o) => o.key !== op.key).map((o) => (m.size ? { ...swapIds(o, m), key: o.key, token: o.token } : o)));
@@ -144,7 +152,7 @@ function confirmed(op, res) { // the database has it: move the change from the q
 // Returns { res } when the database confirmed it, or {} when it is waiting. op.tmp holds the numbers to use meanwhile.
 async function change(fn, args, tmp = {}, key = uid()) {
   const op = { key, fn, args: swapIds(args, known), tmp: swapIds(tmp, known), at: new Date().toISOString(), token: S.token, who: S.data.me.name };
-  if (!S.offline && !waiting().length) {
+  if (!S.offline && !urgent().length && fn !== 'pos_save_photo') {
     flying++; ver++;
     try { const res = await send(op, null); confirmed(op, res); later(); return { res, id: res?.id }; }
     catch (e) { if (!e.net) { if (/^LOGIN:/.test(e.message)) { signOut(); throw new Error('Please log in again.'); } throw e; } } finally { flying--; }
@@ -157,10 +165,11 @@ async function change(fn, args, tmp = {}, key = uid()) {
 async function sync() {
   if (syncing || !waiting().length) return; syncing = true; let sent = 0;
   const work = async () => {
-    for (let op; (op = waiting()[0]);) {
+    for (let op; (op = urgent()[0] || waiting()[0]);) {
+      const photo = op.fn === 'pos_save_photo';
       const fail = (msg) => { saveQueue(queue().map((o) => (o.key === op.key ? { ...o, bad: msg } : o))); ver++; rebuild(); };
       if (hasTmp(op.args)) { fail('It belongs to an earlier change that was not accepted.'); continue; }
-      flying++; ver++;
+      if (!photo) { flying++; ver++; }
       try { confirmed(op, await send(op, op.at)); sent++; render(); }
       catch (e) {
         if (e.net) break;
@@ -170,7 +179,7 @@ async function sync() {
           fail(op.who + "'s login has ended. Send it again to record it under your name."); continue;
         }
         fail(e.message);
-      } finally { flying--; }
+      } finally { if (!photo) flying--; }
     }
   };
   try { if (navigator.locks) await navigator.locks.request('duka-sync', { ifAvailable: true }, (l) => l && work()); else await work(); } catch (e) { toast(e.message); }
@@ -184,7 +193,7 @@ async function sync() {
 const PERIODS = ['Today', 'Last 7 days', 'This month'];
 const SOURCES = { data: () => ['pos_boot'], customers: () => ['pos_customers'], recent: () => ['pos_recent'], log: () => ['pos_log'] };
 async function pull(parts, first) {
-  if (!S.token || (!first && (flying || waiting().length))) return false;
+  if (!S.token || (!first && (flying || urgent().length))) return false;
   const v = ver, tok = S.token, got = {};
   try {
     await Promise.all(parts.map(async (p) => { const rep = p.startsWith('rep:') && period(p.slice(4)), [fn, a] = rep ? ['pos_report', rep] : SOURCES[p](); got[p] = rep ? { ...rep, r: await post(fn, { p_token: tok, ...a }) } : await post(fn, { p_token: tok }); }));

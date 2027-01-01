@@ -104,6 +104,15 @@ select pg_temp.is(pg_temp.st('v1'), '2/0', 'offline count applies the difference
 insert into t select 'newg', pg_temp.sy('adm','00000000-0000-0000-0000-0000000000a5','pos_save_group','{"p_name":"Offline School","p_c1":"#111111","p_c2":"#222222","p_active":true}',now())::text;
 select pg_temp.is(pg_temp.sy('adm','00000000-0000-0000-0000-0000000000a5','pos_save_group','{"p_name":"Offline School","p_c1":"#111111","p_c2":"#222222","p_active":true}',now())::text, pg_temp.g('newg'), 'same school back');
 select pg_temp.is(jsonb_array_length(pg_temp.sy('adm','00000000-0000-0000-0000-0000000000a6','pos_save_item',jsonb_build_object('p_level',(pg_temp.g('newg')::jsonb->>'level')::bigint,'p_name','Tie','p_kind','tie','p_sizes','[{"label":"A","price":10},{"label":"B","price":20}]'::jsonb,'p_active',true),now())->'sizes'), 2, 'new size ids');
+-- photos
+select pg_temp.sy('adm','00000000-0000-0000-0000-0000000000b1','pos_save_photo',jsonb_build_object('p_item',pg_temp.g('item')::bigint,'p_photo','00000000-0000-0000-0000-00000000f001','p_thumb','data:image/jpeg;base64,AAAA','p_full','data:image/jpeg;base64,BBBB'),now());
+select pg_temp.is(pos_boot(pg_temp.g('cash'))::text like '%00000000-0000-0000-0000-00000000f001%', true, 'photo id in the shop');
+select pg_temp.is(pos_photos(pg_temp.g('cash'), '["00000000-0000-0000-0000-00000000f001"]', false)->>'00000000-0000-0000-0000-00000000f001', 'data:image/jpeg;base64,AAAA', 'small photo');
+select pg_temp.fails(format($$select pos_save_photo(%L, %s, '00000000-0000-0000-0000-00000000f002', 'x" onerror="1', 'data:image/jpeg;base64,BBBB')$$, pg_temp.g('adm'), pg_temp.g('item')), 'not a photo');
+select pg_temp.fails(format($$select pos_save_photo(%L, %s, null, null, null)$$, pg_temp.g('cash'), pg_temp.g('item')), 'admin');
+select pg_temp.fails($$select pos_photos('zz', '[]', false)$$, 'LOGIN');
+select pos_save_photo(pg_temp.g('adm'), pg_temp.g('item')::bigint, null, null, null);
+select pg_temp.is(pos_boot(pg_temp.g('cash'))::text like '%00000000f001%', false, 'photo removed');
 -- an ended login may send offline work for a week, but not work online
 reset role; update pos.sessions set created_at = now() - interval '3 days', expires_at = now() - interval '2 days' where staff_id = pg_temp.g('mid')::bigint;
 set role anon;

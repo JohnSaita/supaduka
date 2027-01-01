@@ -26,6 +26,7 @@ jobs:
           arch: x86_64
           profile: pixel_6
           disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back emulated
           script: |
             adb install /tmp/test.apk
             NODE_PATH=/tmp/node_modules PGPORT=5498 node tests/android_e2e.js "$(psql -h /tmp -p 5498 -U postgres -qAtc 'select shop_code from pos.settings')" /tmp/out 2>&1 | tee /tmp/out/result.txt
