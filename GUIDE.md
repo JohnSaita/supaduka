@@ -62,10 +62,9 @@ Products, tap the item, then under "Other schools with the same item" tick every
 - **To stop sharing with one school,** open the item and untick that school.
 - If two schools pay different prices for the same clothes, keep them as separate items.
 
-## Shirts with or without a school logo
+## Selling with or without a school logo
 
-Products, tap the shirt, then under School logo choose "Sold with a logo too". Under each size tick Without logo, With logo, or both, and Save. Then add stock: pieces with the logo are counted apart from plain ones.
+The logo is added when a piece is sold, so there is one stock for each size. Products, tap the shirt, and under School logo choose "Logo can be added". For sizes that never get a logo, tap the button under the size to turn it off. Save.
 
-- **When selling,** tap the shirt and choose Without logo or With logo, then the size. The receipt says "with logo".
-- **Price:** type the price without logo. The logo adds KES 100; an admin can change that in Settings, and every item with a logo follows.
-- **Shared clothes:** schools that share a shirt share only the plain pieces. Each school has its own logo pieces; open the shirt under that school to set them.
+- **When selling,** tap the shirt, choose Without logo or With logo, then the size. Both come off the same stock. The receipt says "with logo".
+- **Price:** the logo adds KES 100 to the price of the size. An admin can change the KES 100 in Settings.

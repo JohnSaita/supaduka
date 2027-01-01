@@ -50,7 +50,7 @@ const APPLY = {
     if (!s) {
       const total = x.p_lines.reduce((a, l) => a + l.q * l.p, 0), due = total - x.p_discount, paid = x.p_installment ? x.p_paid : due;
       s = { id: op.tmp.id, no: refOf(op.key), at: op.at, name: x.p_name.trim() || null, phone, customer: null, by: op.who, total, discount: x.p_discount, due, installment: x.p_installment, status: x.p_installment ? 'held' : 'given', paid, waiting: true,
-        lines: found.map((l) => ({ v: l.v, item: l.f?.it.name || 'Item', detail: l.f ? l.f.g.short + (l.f.g.levels.length > 1 ? ' ' + l.f.l.name : '') + ', ' + sizeText(l.f.z) : '', qty: l.q, price: l.p })),
+        lines: found.map((l) => ({ v: l.v, item: l.f?.it.name || 'Item', detail: l.f ? l.f.g.short + (l.f.g.levels.length > 1 ? ' ' + l.f.l.name : '') + ', ' + sizeName(l.f.z.label) + (l.g ? ', with logo' : '') : '', qty: l.q, price: l.p })),
         payments: [{ at: op.at, amount: paid, method: x.p_method, code: x.p_method === 'M-Pesa' ? cleanCode(x.p_code) : null, cancelled: false }] };
     }
     if (salesIn(D, s.id).length) return;
@@ -86,7 +86,7 @@ const APPLY = {
   pos_correct_stock(D, op) { const f = sizeIn(D.data, op.args.p_variant); if (f) f.z.stock += op.args.p_count - op.args.p_was; },
   pos_save_group(D, op) {
     const x = op.args, gs = D.data.groups, i = gs.findIndex((g) => g.id === op.tmp.id);
-    if (!x.p_active) { if (i >= 0) gs.splice(i, 1); eachItem(D.data, (it) => { it.sizes = it.sizes.filter((z) => z.logo !== op.tmp.id); }); return; }
+    if (!x.p_active) { if (i >= 0) gs.splice(i, 1); return; }
     const v = { name: x.p_name.trim(), short: (x.p_short || '').trim() || x.p_name.trim(), c1: x.p_c1, c2: x.p_c2 };
     if (i >= 0) Object.assign(gs[i], v); else gs.push({ id: op.tmp.id, ...v, levels: [{ id: op.tmp.level, name: 'All', items: [] }] });
   },
@@ -97,19 +97,18 @@ const APPLY = {
   pos_save_item(D, op) {
     const x = op.args; let l, old; D.data.groups.forEach((g) => g.levels.forEach((y) => { if (y.id === x.p_level) l = y; old ||= y.items.find((z) => z.id === op.tmp.id); }));
     if (!x.p_active) return dropFrom(D.data, op.tmp.id);
-    const it = { id: op.tmp.id, name: x.p_name.trim(), kind: x.p_kind, photo: old?.photo || null, sizes: x.p_sizes.map((z, k) => { const o = old?.sizes.find((y) => y.id === z.id); return { id: op.tmp.sizes[k], label: z.label.trim(), price: z.price, logo: z.logo || null, stock: o?.stock || 0, held: o?.held || 0 }; }) };
+    const it = { id: op.tmp.id, name: x.p_name.trim(), kind: x.p_kind, photo: old?.photo || null, sizes: x.p_sizes.map((z, k) => { const o = old?.sizes.find((y) => y.id === z.id); return { id: op.tmp.sizes[k], label: z.label.trim(), price: z.price, logo_ok: z.logo_ok ?? o?.logo_ok ?? false, stock: o?.stock || 0, held: o?.held || 0 }; }) };
     if (old) Object.assign(old, it); else l?.items.push(it);
   },
   pos_share_item(D, op) {
     const x = op.args, find = (id) => { let r; eachItem(D.data, (y) => { if (y.id === id) r = y; }); return r; }, it = find(x.p_item); if (!it) return;
     (x.p_join || []).forEach((j) => { const o = find(j.item); if (!o) return;
-      o.sizes.forEach((w) => { const z = it.sizes.find((y) => y.label.trim().toLowerCase() === w.label.trim().toLowerCase() && (y.logo || null) === (w.logo || null)); if (!z) it.sizes.push(w); else { z.held += w.held; if (j.add) z.stock += w.stock; } });
-      if (it.sizes.every((y) => /^\d{1,6}$/.test(y.label.trim()))) it.sizes.sort((a, b) => a.label - b.label || (a.logo || 0) - (b.logo || 0)); it.photo ||= o.photo; dropFrom(D.data, o.id); });
+      o.sizes.forEach((w) => { const z = it.sizes.find((y) => y.label.trim().toLowerCase() === w.label.trim().toLowerCase()); if (!z) it.sizes.push(w); else { z.held += w.held; z.logo_ok ||= w.logo_ok; if (j.add) z.stock += w.stock; } });
+      if (it.sizes.every((y) => /^\d{1,6}$/.test(y.label.trim()))) it.sizes.sort((a, b) => a.label - b.label); it.photo ||= o.photo; dropFrom(D.data, o.id); });
     D.data.groups.forEach((g) => g.levels.forEach((l) => { const has = l.items.includes(it), want = x.p_levels.includes(l.id); if (want && !has) l.items.push(it); if (has && !want) l.items.splice(l.items.indexOf(it), 1); }));
-    const use = D.data.groups.filter((g) => g.levels.some((l) => l.items.includes(it))).map((g) => g.id); it.sizes = it.sizes.filter((z) => !z.logo || use.includes(z.logo));
   },
   pos_save_photo(D, op) { eachItem(D.data, (it) => { if (it.id === op.args.p_item) it.photo = op.args.p_photo; }); },
-  pos_save_settings(D, op) { const more = (op.args.p.logo_price ?? logoPrice(D.data)) - logoPrice(D.data), seen = new Set(); if (more) eachItem(D.data, (it) => it.sizes.forEach((z) => { if (z.logo && z.price && !seen.has(z)) { seen.add(z); z.price = Math.max(0, z.price + more); } })); Object.assign(D.data.settings, op.args.p); }
+  pos_save_settings(D, op) { Object.assign(D.data.settings, op.args.p); }
 };
 const emptyReport = (D) => ({ sold: 0, count: 0, discounts: 0, cash: 0, mpesa: 0, owed: (D.customers || []).reduce((a, c) => a + c.balance, 0), hours: {}, days: {}, groups: [], best: [], staff: [] });
 const freshReports = (D) => { D.reps ||= {}; PERIODS.forEach((k) => { const p = period(k), x = D.reps[k]; if (!x || x.p_from !== p.p_from || x.p_to !== p.p_to) D.reps[k] = { ...p, r: emptyReport(D), partial: true }; }); };
