@@ -137,6 +137,17 @@ select pg_temp.fails(format($$select pos_save_level(%L, %s, null, 'All', false)$
 select pos_save_group(pg_temp.g('adm'), (select group_id from pos.levels where id = pg_temp.g('lv2')::bigint), 'Offline School', null, '#111111', '#222222', false);
 select pg_temp.is((select count(*)::int from jsonb_path_query(pos_boot(pg_temp.g('cash')), '$.groups[*].levels[*].items[*].id') x where x::text = pg_temp.g('item')), 1, 'stays with the other school');
 select pg_temp.is((select count(*)::int from pos.item_levels), 0, 'no loose ends');
+-- with a logo: a size of its own, KES 100 more, and its price follows the setting
+insert into t select 'lg', group_id::text from pos.levels where id = pg_temp.g('lv1')::bigint;
+insert into t select 'lshirt', pg_temp.sy('adm','00000000-0000-0000-0000-0000000000d1','pos_save_item',jsonb_build_object('p_level',pg_temp.g('lv1')::bigint,'p_name','Logo Shirt','p_kind','shirt','p_sizes',jsonb_build_array(jsonb_build_object('label','32','price',500),jsonb_build_object('label','32','price',600,'logo',pg_temp.g('lg')::bigint)),'p_active',true),null)::text;
+select pg_temp.sy('adm','00000000-0000-0000-0000-0000000000d2','pos_add_stock',jsonb_build_object('p_lines',jsonb_build_array(jsonb_build_object('v',(pg_temp.g('lshirt')::jsonb->'sizes'->>0)::bigint,'q',5),jsonb_build_object('v',(pg_temp.g('lshirt')::jsonb->'sizes'->>1)::bigint,'q',3))),null);
+insert into t select 'ls', pg_temp.sy('cash','00000000-0000-0000-0000-0000000000d3','pos_sell',jsonb_build_object('p_lines',jsonb_build_array(jsonb_build_object('v',(pg_temp.g('lshirt')::jsonb->'sizes'->>1)::bigint,'q',2)),'p_discount',0,'p_installment',false,'p_method','Cash'),null)::text;
+select pg_temp.is(pg_temp.g('ls')::jsonb->>'due', '1200', 'logo price charged');
+select pg_temp.is(pg_temp.g('ls')::jsonb->'lines'->0->>'detail' like '%size 32, with logo', true, 'receipt says with logo');
+select pg_temp.is((select string_agg(stock::text, ',' order by id) from pos.variants where item_id = (pg_temp.g('lshirt')::jsonb->>'id')::bigint), '5,1', 'separate stock');
+select pos_save_settings(pg_temp.g('adm'), '{"logo_price":150}');
+select pg_temp.is((select string_agg(price::text, ',' order by id) from pos.variants where item_id = (pg_temp.g('lshirt')::jsonb->>'id')::bigint), '500,650', 'logo price follows the setting');
+select pos_save_settings(pg_temp.g('adm'), '{"logo_price":100}');
 set role anon;
 
 -- an ended login may send offline work for a week, but not work online
